@@ -1,33 +1,40 @@
 # Calibration couleur
 
-Application Windows et Android qui calibre les couleurs d'une photo JPEG avec
+Application Windows et Android qui calibre les couleurs d'une photo (JPEG ou RAW DNG) avec
 la mire **Scuadra ColorMix Medium** (28 patchs), puis applique la même
 correction à d'autres photos.
 
 ## Utilisation
 
-1. **Ouvrir une photo** : JPEG, ou RAW au format DNG (Bayer, non compressé ou
-   compacté, testé avec un Honor BVL-N49).
-2. Soit **Mesurer la mire** : la mire est trouvée automatiquement (n'importe
-   quelle orientation, perspective modérée). Si elle n'est pas trouvée, ou pour
-   la placer soi-même, **Placer les coins** : toucher le centre des patchs 1
-   (bleu), 7 (jaune), 22 (blanc) et 28 (noir).
-   Soit **Charger un profil** enregistré, ou garder le profil précédent : le
-   dernier profil utilisé est conservé d'une session à l'autre.
+1. **Photographier** (Android) ou **Ouvrir une photo** : JPEG, ou RAW au
+   format DNG (Bayer, non compressé ou compacté, testé avec un Honor BVL-N49).
+   L'appareil photo intégré prend au choix un JPEG ou un RAW DNG (Camera2 +
+   DngCreator) ; l'original est aussi copié dans `DCIM/Calibration couleur`.
+2. La mire est cherchée automatiquement dès l'ouverture (n'importe quelle
+   orientation, perspective modérée). **Corriger avec** : *La mire* de cette
+   photo, ou le *Profil actif* (celui de la dernière mire enregistrée, ou un
+   profil chargé). Si la mire n'est pas trouvée, ou pour la placer soi-même,
+   **Ajuster la mire** / **Placer les coins** : toucher le centre des patchs
+   1 (bleu), 7 (jaune), 22 (blanc) et 28 (noir).
 3. **Enregistrer la photo** : même définition, mêmes métadonnées (EXIF, XMP,
    IPTC, orientation) et même profil ICC que l'original. Seules les couleurs
    changent. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
-   les métadonnées EXIF / GPS du DNG.
+   les métadonnées EXIF / GPS du DNG. Une photo corrigée avec sa mire fait de
+   cette mire le nouveau profil actif.
 
-**Doser la correction** applique la correction en partie : trois curseurs
-(Luminosité, Teinte, Saturation) de 0 à 100 %, mélangés dans l'espace CIE LCh.
-Le dosage est enregistré dans le profil.
+**Doser** applique la correction en partie : préréglages Complète / Couleurs /
+Luminosité et trois curseurs (Luminosité, Teinte, Saturation) de 0 à 100 %,
+mélangés dans l'espace CIE LCh. Le dosage est enregistré dans le profil.
 
-**Enregistrer le profil** produit un fichier `.json` réutilisable. Le bouton
-**Rapport** montre la précision patch par patch (ΔE2000).
+La comparaison avant / après se fait en faisant glisser la séparation au
+milieu de la photo (sous Windows : Avant, Comparer ou Après en haut).
+**Rapport** montre la précision patch par patch (ΔE2000), **Enregistrer le
+profil** produit un fichier `.json` réutilisable.
 
-Sous Windows, on peut aussi ouvrir une photo avec « Ouvrir avec » : le fichier
-passé en argument est ouvert au démarrage.
+Sous Windows : panneau à droite en 4 étapes, Ctrl+O pour ouvrir, Ctrl+S pour
+enregistrer, Échap pour annuler le placement des coins. On peut aussi ouvrir
+une photo avec « Ouvrir avec » : le fichier passé en argument est ouvert au
+démarrage.
 
 ## Méthode
 
