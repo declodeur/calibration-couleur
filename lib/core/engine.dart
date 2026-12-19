@@ -1,3 +1,4 @@
+import 'dart:io' show ZLibEncoder;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -6,34 +7,85 @@ import 'package:image/image.dart' as img;
 import 'calibration.dart';
 import 'color_space.dart';
 import 'detection.dart';
+import 'dng.dart';
+import 'icc_writer.dart';
 import 'jpeg_io.dart';
 import 'linalg.dart';
+import 'tiff.dart';
 
 export 'calibration.dart';
 export 'chart.dart';
 export 'color_space.dart';
 export 'detection.dart';
+export 'dng.dart' show isDng, proPhoto, proPhotoLinear, RawImage;
 export 'jpeg_io.dart';
 
-/// An opened photo: original bytes, upright pixels and colour space.
+/// An opened photo: original bytes, upright 8-bit pixels and colour space.
+///
+/// For a JPEG, [image] holds the decoded pixels in the file's own colour
+/// space. For a RAW (DNG) file, [raw] holds the developed 16-bit linear
+/// data and [image] an 8-bit ProPhoto copy used for detection and preview.
 class Photo {
   final Uint8List bytes;
   final img.Image image;
-  final JpegMetadata metadata;
+
+  /// Higher-precision copy used to sample the chart (16-bit for RAW).
+  final img.Image sampleImage;
+  final JpegMetadata? metadata;
+  final RawImage? raw;
   final ColorSpace space;
   final bool spaceFromIcc;
   final String? name;
 
-  Photo._(this.bytes, this.image, this.metadata, this.space, this.spaceFromIcc,
-      this.name);
+  Photo._(this.bytes, this.image, this.sampleImage, this.metadata, this.raw,
+      this.space, this.spaceFromIcc, this.name);
+
+  bool get isRaw => raw != null;
 
   factory Photo.decode(Uint8List bytes, {String? name}) {
+    if (isDng(bytes)) {
+      final raw = developDng(bytes);
+      return Photo._(bytes, rawWorkingImage(raw), rawWorkingImage(raw, bits16: true),
+          null, raw, proPhoto, true, name);
+    }
     final meta = JpegMetadata.read(bytes);
     final icc = meta.iccProfile;
     final parsed = icc == null ? null : ColorSpace.fromIcc(icc);
-    return Photo._(bytes, decodeJpeg(bytes), meta, parsed ?? ColorSpace.srgb,
-        parsed != null, name);
+    final image = decodeJpeg(bytes);
+    return Photo._(bytes, image, image, meta, null,
+        parsed ?? ColorSpace.srgb, parsed != null, name);
   }
+}
+
+/// 16-bit linear -> encoded value (0..1) table for [space].
+Float32List encodeTable16(ColorSpace space) {
+  final t = Float32List(65536);
+  for (var i = 0; i < 65536; i++) {
+    t[i] = space.trc[0].toEncoded(i / 65535);
+  }
+  return t;
+}
+
+/// Upright ProPhoto (gamma 1.8) copy of a developed RAW image, 8 or 16 bits.
+img.Image rawWorkingImage(RawImage raw, {bool bits16 = false}) {
+  final enc = encodeTable16(proPhoto);
+  if (bits16) {
+    final im = img.Image(
+        width: raw.width, height: raw.height, format: img.Format.uint16);
+    final px = im.buffer.asUint16List();
+    for (var i = 0; i < raw.rgb.length; i++) {
+      px[i] = (enc[raw.rgb[i]] * 65535 + 0.5).toInt();
+    }
+    im.exif.imageIfd.orientation = raw.orientation;
+    return img.bakeOrientation(im);
+  }
+  final im = img.Image(width: raw.width, height: raw.height);
+  final px = im.buffer.asUint8List();
+  for (var i = 0; i < raw.rgb.length; i++) {
+    px[i] = (enc[raw.rgb[i]] * 255 + 0.5).toInt();
+  }
+  im.exif.imageIfd.orientation = raw.orientation;
+  return img.bakeOrientation(im);
 }
 
 /// Chart found and profile measured on a photo.
@@ -44,6 +96,9 @@ class ChartMeasurement {
   ChartMeasurement(this.location, this.samples, this.profile);
 }
 
+ColorProfile _fit(PatchSamples s, Photo photo) => fitProfile(s, photo.space,
+    sourceName: photo.name, sourceKind: photo.isRaw ? 'raw' : 'jpeg');
+
 /// Finds the chart automatically and fits a profile. Null if not found.
 ChartMeasurement? measureChart(Photo photo) {
   (ChartLocation, PatchSamples)? best;
@@ -51,14 +106,13 @@ ChartMeasurement? measureChart(Photo photo) {
   for (final side in const [1400, 2800]) {
     final det = detectChartCandidates(photo.image, maxSide: side);
     best = chooseBestPlacement(
-        det.candidates, (c) => samplePatches(photo.image, c), photo.space);
+        det.candidates, (c) => samplePatches(photo.sampleImage, c), photo.space);
     if (best != null) break;
     if (math.max(photo.image.width, photo.image.height) <= side) break;
   }
   if (best == null) return null;
   final (loc, samples) = best;
-  return ChartMeasurement(
-      loc, samples, fitProfile(samples, photo.space, sourceName: photo.name));
+  return ChartMeasurement(loc, samples, _fit(samples, photo));
 }
 
 /// Fits a profile with the chart placed by hand (centres of the corner
@@ -66,113 +120,136 @@ ChartMeasurement? measureChart(Photo photo) {
 ChartMeasurement measureChartAt(Photo photo, List<math.Point<double>> corners) {
   final loc =
       ChartLocation.fromCorners(corners[0], corners[1], corners[2], corners[3]);
-  final samples = samplePatches(photo.image, loc);
-  return ChartMeasurement(
-      loc, samples, fitProfile(samples, photo.space, sourceName: photo.name));
+  final samples = samplePatches(photo.sampleImage, loc);
+  return ChartMeasurement(loc, samples, _fit(samples, photo));
 }
 
-/// The profile baked into a 3D lookup table for one encoded colour space.
+/// A colour transform baked into a 3D lookup table: encoded [inSpace] ->
+/// (optional profile) -> encoded [outSpace]. Values are stored 0..1.
 class Lut3d {
-  static const size = 33;
-  final Float32List table; // size^3 * 3, values 0..255, r fastest... see idx
-  Lut3d(this.table);
+  final int size;
+  final Float32List table; // size^3 * 3, red index fastest
+  Lut3d(this.size, this.table);
 
-  factory Lut3d.build(ColorProfile profile, ColorSpace imageSpace) {
-    const n = size;
+  factory Lut3d.build(
+      ColorProfile? profile, ColorSpace inSpace, ColorSpace outSpace,
+      {int size = 33}) {
+    final n = size;
     final t = Float32List(n * n * n * 3);
-    // image linear -> profile linear and back, through XYZ.
-    final toProfile = mulMat(invert3(profile.spaceToXyz), imageSpace.toXyz);
-    final fromProfile = invert3(toProfile);
-    final same = _close(toProfile);
-    final pToXyz = profile.spaceToXyz, pFromXyz = invert3(profile.spaceToXyz);
-    // Per-axis linearisation, computed once.
+    final direct = mulMat(outSpace.fromXyz, inSpace.toXyz);
+    Mat3? pFrom, toProfile, fromProfile;
+    if (profile != null) {
+      pFrom = invert3(profile.spaceToXyz);
+      toProfile = mulMat(pFrom, inSpace.toXyz);
+      fromProfile = mulMat(outSpace.fromXyz, profile.spaceToXyz);
+    }
     final lin = [
       for (var c = 0; c < 3; c++)
-        [for (var i = 0; i < n; i++) imageSpace.trc[c].toLinear(i / (n - 1))]
+        [for (var i = 0; i < n; i++) inSpace.trc[c].toLinear(i / (n - 1))]
     ];
     var o = 0;
     for (var b = 0; b < n; b++) {
       for (var g = 0; g < n; g++) {
         for (var r = 0; r < n; r++) {
-          Vec3 l = [lin[0][r], lin[1][g], lin[2][b]];
-          if (!same) l = mulMatVec(toProfile, l);
-          var out = profile.correctLinearMixed(l, pToXyz, pFromXyz);
-          if (!same) out = mulMatVec(fromProfile, out);
+          final l = [lin[0][r], lin[1][g], lin[2][b]];
+          Vec3 out;
+          if (profile == null) {
+            out = mulMatVec(direct, l);
+          } else {
+            final pl = mulMatVec(toProfile!, l);
+            final c =
+                profile.correctLinearMixed(pl, profile.spaceToXyz, pFrom!);
+            out = mulMatVec(fromProfile!, c);
+          }
           for (var c = 0; c < 3; c++) {
-            final e = imageSpace.trc[c].toEncoded(out[c].clamp(0.0, 1.0));
-            t[o++] = (e * 255).clamp(0.0, 255.0);
+            t[o++] = outSpace.trc[c].toEncoded(out[c].clamp(0.0, 1.0));
           }
         }
       }
     }
-    return Lut3d(t);
+    return Lut3d(n, t);
   }
 
-  static bool _close(Mat3 m) {
-    for (var i = 0; i < 3; i++) {
-      for (var j = 0; j < 3; j++) {
-        if ((m[i][j] - (i == j ? 1 : 0)).abs() > 1e-4) return false;
-      }
-    }
-    return true;
-  }
-
-  /// Applies the table to 8-bit RGB pixels in place (tetrahedral
-  /// interpolation).
-  void applyRgb8(Uint8List px) {
-    const n = size;
-    final idx = Int32List(256);
-    final frac = Float32List(256);
-    for (var v = 0; v < 256; v++) {
-      final x = v / 255 * (n - 1);
-      final i = math.min(n - 2, x.floor());
-      idx[v] = i;
-      frac[v] = x - i;
-    }
-    const sr = 3, sg = 3 * n, sb = 3 * n * n;
-    final t = table;
-    for (var p = 0; p < px.length; p += 3) {
-      final r = px[p], g = px[p + 1], b = px[p + 2];
-      final fr = frac[r], fg = frac[g], fb = frac[b];
-      final base = idx[r] * sr + idx[g] * sg + idx[b] * sb;
-      // Tetrahedral interpolation: pick the tetrahedron by ordering the
-      // fractions, then walk from corner 000 to 111 along it.
-      int s1, s2;
-      double w0, w1, w2, w3;
-      if (fr >= fg) {
-        if (fg >= fb) {
-          s1 = sr; s2 = sr + sg; w0 = 1 - fr; w1 = fr - fg; w2 = fg - fb; w3 = fb;
-        } else if (fr >= fb) {
-          s1 = sr; s2 = sr + sb; w0 = 1 - fr; w1 = fr - fb; w2 = fb - fg; w3 = fg;
-        } else {
-          s1 = sb; s2 = sb + sr; w0 = 1 - fb; w1 = fb - fr; w2 = fr - fg; w3 = fg;
-        }
+  /// Interpolates the table at encoded input (r, g, b) in 0..1 and writes
+  /// the three outputs to [res].
+  void _lookup(double r, double g, double b, Float64List res) {
+    final n = size;
+    final sr = 3, sg = 3 * n, sb = 3 * n * n;
+    final xr = r * (n - 1), xg = g * (n - 1), xb = b * (n - 1);
+    final ir = math.min(n - 2, xr.floor()), ig = math.min(n - 2, xg.floor());
+    final ib = math.min(n - 2, xb.floor());
+    final fr = xr - ir, fg = xg - ig, fb = xb - ib;
+    final base = ir * sr + ig * sg + ib * sb;
+    // Tetrahedral interpolation: pick the tetrahedron by ordering the
+    // fractions, then walk from corner 000 to 111 along it.
+    int s1, s2;
+    double w0, w1, w2, w3;
+    if (fr >= fg) {
+      if (fg >= fb) {
+        s1 = sr; s2 = sr + sg; w0 = 1 - fr; w1 = fr - fg; w2 = fg - fb; w3 = fb;
+      } else if (fr >= fb) {
+        s1 = sr; s2 = sr + sb; w0 = 1 - fr; w1 = fr - fb; w2 = fb - fg; w3 = fg;
       } else {
-        if (fb >= fg) {
-          s1 = sb; s2 = sb + sg; w0 = 1 - fb; w1 = fb - fg; w2 = fg - fr; w3 = fr;
-        } else if (fb >= fr) {
-          s1 = sg; s2 = sg + sb; w0 = 1 - fg; w1 = fg - fb; w2 = fb - fr; w3 = fr;
-        } else {
-          s1 = sg; s2 = sg + sr; w0 = 1 - fg; w1 = fg - fr; w2 = fr - fb; w3 = fb;
-        }
+        s1 = sb; s2 = sb + sr; w0 = 1 - fb; w1 = fb - fr; w2 = fr - fg; w3 = fg;
       }
-      const s3 = sr + sg + sb;
+    } else {
+      if (fb >= fg) {
+        s1 = sb; s2 = sb + sg; w0 = 1 - fb; w1 = fb - fg; w2 = fg - fr; w3 = fr;
+      } else if (fb >= fr) {
+        s1 = sg; s2 = sg + sb; w0 = 1 - fg; w1 = fg - fb; w2 = fb - fr; w3 = fr;
+      } else {
+        s1 = sg; s2 = sg + sr; w0 = 1 - fg; w1 = fg - fr; w2 = fr - fb; w3 = fb;
+      }
+    }
+    final s3 = sr + sg + sb;
+    final t = table;
+    for (var c = 0; c < 3; c++) {
+      res[c] = w0 * t[base + c] +
+          w1 * t[base + s1 + c] +
+          w2 * t[base + s2 + c] +
+          w3 * t[base + s3 + c];
+    }
+  }
+
+  /// Applies the table to 8-bit RGB pixels in place.
+  void applyRgb8(Uint8List px) {
+    final res = Float64List(3);
+    const k = 1 / 255;
+    for (var p = 0; p < px.length; p += 3) {
+      _lookup(px[p] * k, px[p + 1] * k, px[p + 2] * k, res);
+      px[p] = (res[0] * 255 + 0.5).toInt().clamp(0, 255);
+      px[p + 1] = (res[1] * 255 + 0.5).toInt().clamp(0, 255);
+      px[p + 2] = (res[2] * 255 + 0.5).toInt().clamp(0, 255);
+    }
+  }
+
+  /// Applies the table to 16-bit linear pixels, encoded for the table's
+  /// input space by [inEncode]; writes 16-bit or 8-bit encoded output.
+  void applyLinear16(Uint16List src, Float32List inEncode,
+      {Uint16List? out16, Uint8List? out8}) {
+    final res = Float64List(3);
+    for (var p = 0; p < src.length; p += 3) {
+      _lookup(
+          inEncode[src[p]], inEncode[src[p + 1]], inEncode[src[p + 2]], res);
       for (var c = 0; c < 3; c++) {
-        final v = w0 * t[base + c] +
-            w1 * t[base + s1 + c] +
-            w2 * t[base + s2 + c] +
-            w3 * t[base + s3 + c];
-        px[p + c] = (v + 0.5).toInt().clamp(0, 255);
+        final v = res[c] <= 0 ? 0.0 : (res[c] >= 1 ? 1.0 : res[c]);
+        if (out16 != null) out16[p + c] = (v * 65535 + 0.5).toInt();
+        if (out8 != null) out8[p + c] = (v * 255 + 0.5).toInt();
       }
     }
   }
 }
 
-/// Returns a corrected copy of the photo's upright pixels.
-img.Image correctImage(img.Image src, ColorSpace space, ColorProfile profile) {
+/// Returns a corrected copy of 8-bit pixels in [space], output in
+/// [outSpace] (the same space by default). A null profile only converts.
+img.Image correctImage(img.Image src, ColorSpace space, ColorProfile? profile,
+    {ColorSpace? outSpace}) {
   final out = src.clone();
-  final lut = Lut3d.build(profile, space);
-  lut.applyRgb8(out.buffer.asUint8List());
+  if (profile == null && (outSpace == null || identical(outSpace, space))) {
+    return out;
+  }
+  Lut3d.build(profile, space, outSpace ?? space)
+      .applyRgb8(out.buffer.asUint8List());
   return out;
 }
 
@@ -183,6 +260,125 @@ Uint8List correctJpeg(Uint8List jpeg, ColorProfile profile,
   final photo = Photo.decode(jpeg);
   final corrected = correctImage(photo.image, photo.space, profile);
   return encodeJpegLike(corrected, jpeg, quality: quality);
+}
+
+/// Output formats for a corrected RAW file.
+enum RawOutput { tiff16AdobeRgb, jpegSrgb }
+
+/// Corrects a developed RAW file and writes it as a 16-bit Adobe RGB TIFF
+/// or an sRGB JPEG, with the DNG's metadata (EXIF, GPS) and orientation.
+Uint8List correctRaw(RawImage raw, ColorProfile profile, RawOutput format,
+    {int quality = 95}) {
+  final jpeg = format == RawOutput.jpegSrgb;
+  final outSpace = jpeg ? ColorSpace.srgb : ColorSpace.adobeRgb;
+  // A finer table: RAW data keeps more tonal precision than JPEG.
+  final lut = Lut3d.build(profile, proPhoto, outSpace, size: 65);
+  final enc = encodeTable16(proPhoto);
+  final meta = _metadataFromDng(raw.ifd0);
+  final icc = buildIccProfile(
+      outSpace, jpeg ? 'sRGB IEC61966-2.1' : 'Adobe RGB (1998)');
+
+  if (jpeg) {
+    final im = img.Image(width: raw.width, height: raw.height);
+    lut.applyLinear16(raw.rgb, enc, out8: im.buffer.asUint8List());
+    final encoded = img.encodeJpg(im, quality: quality);
+    final exif = writeTiff(meta);
+    final segs = <JpegSegment>[
+      JpegSegment(
+          0xE1, Uint8List.fromList([...'Exif'.codeUnits, 0, 0, ...exif])),
+      JpegSegment(0xE2,
+          Uint8List.fromList([...'ICC_PROFILE'.codeUnits, 0, 1, 1, ...icc])),
+    ];
+    return JpegMetadata(segs).spliceInto(encoded);
+  }
+
+  final px = Uint16List(raw.rgb.length);
+  lut.applyLinear16(raw.rgb, enc, out16: px);
+  return _writeTiff16(px, raw.width, raw.height, meta, icc);
+}
+
+Uint8List _writeTiff16(
+    Uint16List px, int w, int h, OutIfd meta, Uint8List icc) {
+  // Deflate with horizontal differencing, in strips of 32 rows.
+  const rowsPerStrip = 32;
+  final strips = <Uint8List>[];
+  final rowLen = w * 3;
+  final enc = ZLibEncoder(level: 6);
+  for (var y0 = 0; y0 < h; y0 += rowsPerStrip) {
+    final rows = math.min(rowsPerStrip, h - y0);
+    final bytes = Uint8List(rows * rowLen * 2);
+    final bd = ByteData.sublistView(bytes);
+    for (var y = 0; y < rows; y++) {
+      final s = (y0 + y) * rowLen, d = y * rowLen;
+      for (var i = 0; i < rowLen; i++) {
+        final v = i < 3 ? px[s + i] : (px[s + i] - px[s + i - 3]) & 0xFFFF;
+        bd.setUint16(2 * (d + i), v, Endian.little);
+      }
+    }
+    strips.add(Uint8List.fromList(enc.convert(bytes)));
+  }
+  final ifd = OutIfd([
+    ...meta.entries,
+    OutEntry.long(0x100, [w]),
+    OutEntry.long(0x101, [h]),
+    OutEntry.short(0x102, [16, 16, 16]),
+    OutEntry.short(0x103, [8]), // Deflate
+    OutEntry.short(0x106, [2]), // RGB
+    OutEntry.offsetsOf(0x111, strips),
+    OutEntry.short(0x115, [3]),
+    OutEntry.long(0x116, [rowsPerStrip]),
+    OutEntry.long(0x117, [for (final s in strips) s.length]),
+    OutEntry.short(0x11C, [1]),
+    OutEntry.short(0x13D, [2]), // horizontal predictor
+    OutEntry.undefined(0x8773, icc),
+  ]);
+  return writeTiff(ifd);
+}
+
+const _ifd0Tags = {
+  0x10E, 0x10F, 0x110, 0x112, 0x11A, 0x11B, 0x128, 0x131, 0x132, 0x13B,
+  0x8298,
+};
+const _exifTags = {
+  0x829A, 0x829D, 0x8822, 0x8824, 0x8827, 0x8828, 0x8830, 0x8831, 0x8832,
+  0x9000, 0x9003, 0x9004, 0x9010, 0x9011, 0x9012, 0x9201, 0x9202, 0x9203,
+  0x9204, 0x9205, 0x9206, 0x9207, 0x9208, 0x9209, 0x920A, 0x9286, 0x9290,
+  0x9291, 0x9292, 0xA20E, 0xA20F, 0xA210, 0xA217, 0xA401, 0xA402, 0xA403,
+  0xA404, 0xA405, 0xA406, 0xA407, 0xA408, 0xA409, 0xA40A, 0xA40C, 0xA420,
+  0xA430, 0xA431, 0xA432, 0xA433, 0xA434, 0xA435,
+};
+
+/// Metadata of a DNG as an output IFD0 (with EXIF and GPS sub-IFDs).
+OutIfd _metadataFromDng(TiffIfd ifd0) {
+  final main = <OutEntry>[];
+  final exif = <OutEntry>[];
+  void take(Map<int, TiffEntry> from) {
+    for (final e in from.values) {
+      final c = OutEntry.copy(e);
+      if (c == null) continue;
+      if (_ifd0Tags.contains(e.tag) && !main.any((m) => m.tag == e.tag)) {
+        main.add(c);
+      } else if (_exifTags.contains(e.tag) &&
+          !exif.any((m) => m.tag == e.tag)) {
+        exif.add(c);
+      }
+    }
+  }
+
+  take(ifd0.entries);
+  if (ifd0.exif != null) take(ifd0.exif!.entries);
+  if (!exif.any((e) => e.tag == 0x9000)) {
+    exif.add(OutEntry.undefined(0x9000, Uint8List.fromList('0232'.codeUnits)));
+  }
+  main.add(OutEntry.ifd(0x8769, OutIfd(exif)));
+  final gps = ifd0.gps;
+  if (gps != null) {
+    final entries = [for (final e in gps.entries.values) OutEntry.copy(e)]
+        .whereType<OutEntry>()
+        .toList();
+    if (entries.isNotEmpty) main.add(OutEntry.ifd(0x8825, OutIfd(entries)));
+  }
+  return OutIfd(main);
 }
 
 /// Downscaled copy for display.

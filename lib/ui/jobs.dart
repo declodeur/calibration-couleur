@@ -16,9 +16,12 @@ Future<Photo> decodePhotoJob(Uint8List bytes, String name) =>
 Future<img.Image> previewJob(img.Image src) =>
     Isolate.run(() => makePreview(src));
 
-Future<img.Image> correctPreviewJob(
-        img.Image src, ColorSpace space, ColorProfile profile) =>
-    Isolate.run(() => correctImage(src, space, profile));
+/// Preview pixels for the screen: corrected or not, converted to sRGB when
+/// [toSrgb] (RAW files are worked on in ProPhoto RGB).
+Future<img.Image> displayJob(img.Image src, ColorSpace space,
+        ColorProfile? profile, bool toSrgb) =>
+    Isolate.run(() => correctImage(src, space, profile,
+        outSpace: toSrgb ? ColorSpace.srgb : null));
 
 Future<ChartMeasurement?> measureAutoJob(Photo photo) =>
     Isolate.run(() => measureChart(photo));
@@ -30,3 +33,7 @@ Future<ChartMeasurement> measureManualJob(
 Future<Uint8List> correctJpegJob(
         Uint8List bytes, ColorProfile profile, int quality) =>
     Isolate.run(() => correctJpeg(bytes, profile, quality: quality));
+
+Future<Uint8List> correctRawJob(
+        RawImage raw, ColorProfile profile, RawOutput format, int quality) =>
+    Isolate.run(() => correctRaw(raw, profile, format, quality: quality));

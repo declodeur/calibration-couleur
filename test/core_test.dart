@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:calibration_couleur/core/engine.dart';
+import 'package:calibration_couleur/core/icc_writer.dart';
+import 'package:calibration_couleur/core/tiff.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
@@ -72,12 +74,12 @@ void main() {
     );
     final px = Uint8List.fromList(List.generate(3 * 4096, (i) => (i * 37) % 256));
     final orig = Uint8List.fromList(px);
-    Lut3d.build(profile, ColorSpace.srgb).applyRgb8(px);
+    Lut3d.build(profile, ColorSpace.srgb, ColorSpace.srgb).applyRgb8(px);
     for (var i = 0; i < px.length; i++) {
       expect((px[i] - orig[i]).abs(), lessThanOrEqualTo(1));
     }
     // Through another colour space (XYZ round trip) too.
-    Lut3d.build(profile, ColorSpace.displayP3).applyRgb8(px);
+    Lut3d.build(profile, ColorSpace.displayP3, ColorSpace.displayP3).applyRgb8(px);
     for (var i = 0; i < px.length; i++) {
       expect((px[i] - orig[i]).abs(), lessThanOrEqualTo(1));
     }
@@ -139,5 +141,40 @@ void main() {
     expect(lOnly[0], closeTo(60, 1e-9));
     expect(lOnly[1], closeTo(20, 1e-9));
     expect(lOnly[2], closeTo(-10, 1e-9));
+  });
+
+  test('Profil ICC généré relu à l\'identique', () {
+    for (final cs in [ColorSpace.srgb, ColorSpace.adobeRgb]) {
+      final back = ColorSpace.fromIcc(buildIccProfile(cs, cs.name))!;
+      expect(back.name, cs.name);
+      for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 3; j++) {
+          expect(back.toXyz[i][j], closeTo(cs.toXyz[i][j], 1e-4));
+        }
+      }
+      for (var v = 0.05; v < 1; v += 0.1) {
+        expect(back.trc[0].toLinear(v), closeTo(cs.trc[0].toLinear(v), 2e-3));
+      }
+    }
+  });
+
+  test('TIFF écrit puis relu', () {
+    final blob = Uint8List.fromList(List.generate(100, (i) => i));
+    final bytes = writeTiff(OutIfd([
+      OutEntry.long(0x100, [10]),
+      OutEntry.ascii(0x10F, 'HONOR'),
+      OutEntry.rational(0x829A, [(1, 125)]),
+      OutEntry.offsetsOf(0x111, [blob, blob]),
+      OutEntry.ifd(0x8769, OutIfd([OutEntry.short(0x8827, [400])])),
+    ]));
+    final t = TiffFile.parse(bytes);
+    final ifd = t.ifds.first;
+    expect(ifd[0x100]!.first, 10);
+    expect(ifd[0x10F]!.string, 'HONOR');
+    expect(ifd[0x829A]!.values.first, closeTo(1 / 125, 1e-12));
+    final offs = ifd[0x111]!.ints;
+    expect(offs.length, 2);
+    expect(bytes.sublist(offs[1], offs[1] + 100), blob);
+    expect(ifd.exif![0x8827]!.first, 400);
   });
 }

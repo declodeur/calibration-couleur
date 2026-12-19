@@ -220,6 +220,10 @@ class ColorProfile {
   final RbfField? local; // null: matrix only
   final List<PatchReport> report;
   final String? sourceName;
+
+  /// 'jpeg' or 'raw': a profile only suits photos of the same kind, as a
+  /// phone's JPEG processing changes colours before the profile applies.
+  final String sourceKind;
   final DateTime created;
 
   /// Accuracy summary read back from a saved profile.
@@ -236,6 +240,7 @@ class ColorProfile {
     required this.local,
     required this.report,
     this.sourceName,
+    this.sourceKind = 'jpeg',
     this.storedSummary,
     this.mix = CorrectionMix.full,
     DateTime? created,
@@ -250,6 +255,7 @@ class ColorProfile {
         local: local,
         report: report,
         sourceName: sourceName,
+        sourceKind: sourceKind,
         storedSummary: storedSummary,
         mix: m,
         created: created,
@@ -296,6 +302,7 @@ class ColorProfile {
         'chart': ChartSpec.name,
         'created': created.toIso8601String(),
         if (sourceName != null) 'source': sourceName,
+        'sourceKind': sourceKind,
         'space': {'name': spaceName, 'toXyzD50': spaceToXyz},
         'toneCurves': [for (final c in toneCurves) c.toJson()],
         'matrix': matrix,
@@ -334,6 +341,7 @@ class ColorProfile {
           : RbfField.fromJson(j['local'] as Map<String, dynamic>),
       report: const [],
       sourceName: j['source'] as String?,
+      sourceKind: j['sourceKind'] as String? ?? 'jpeg',
       storedSummary: j['summary'] as Map<String, dynamic>?,
       mix: j['mix'] == null
           ? CorrectionMix.full
@@ -352,7 +360,10 @@ class ColorProfile {
 ///    its reference and fades out away from the chart's colours, so colours
 ///    far from any patch keep the global correction only.
 ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
-    {String? sourceName, bool localCorrection = true, int globalTerms = 6}) {
+    {String? sourceName,
+    String sourceKind = 'jpeg',
+    bool localCorrection = true,
+    int globalTerms = 6}) {
   final patches = ChartSpec.patches;
   final measured = [for (final s in samples.rgb) space.encodedToLinear(s)];
   final target = [for (final p in patches) space.labToLinear(p.lab)];
@@ -506,6 +517,7 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
     local: local,
     report: report,
     sourceName: sourceName,
+    sourceKind: sourceKind,
   );
 }
 

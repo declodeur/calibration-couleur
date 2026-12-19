@@ -65,7 +65,12 @@ PatchSamples samplePatches(img.Image im, ChartLocation loc,
   final noise = <double>[];
   final clipped = <bool>[];
   final w = im.width, h = im.height;
-  final bytes = im.getBytes(order: img.ChannelOrder.rgb);
+  // 8-bit or 16-bit RGB, read straight from the buffer.
+  final is16 = im.format == img.Format.uint16;
+  final px8 = is16 ? null : im.getBytes(order: img.ChannelOrder.rgb);
+  final px16 = is16 ? im.buffer.asUint16List() : null;
+  final nc = im.numChannels;
+  final maxV = is16 ? 65535.0 : 255.0;
   for (final p in ChartSpec.patches) {
     // Number of samples per side, about one per pixel, capped.
     final c = loc.center(p);
@@ -79,10 +84,17 @@ PatchSamples samplePatches(img.Image im, ChartLocation loc,
         final q = loc.gridToImage.map(gx, gy);
         final x = q.x.floor(), y = q.y.floor();
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
-        final o = (y * w + x) * 3;
-        ch[0].add(bytes[o]);
-        ch[1].add(bytes[o + 1]);
-        ch[2].add(bytes[o + 2]);
+        if (is16) {
+          final o = (y * w + x) * nc;
+          ch[0].add(px16![o]);
+          ch[1].add(px16[o + 1]);
+          ch[2].add(px16[o + 2]);
+        } else {
+          final o = (y * w + x) * 3;
+          ch[0].add(px8![o]);
+          ch[1].add(px8[o + 1]);
+          ch[2].add(px8[o + 2]);
+        }
       }
     }
     if (ch[0].length < 4) {
@@ -96,13 +108,13 @@ PatchSamples samplePatches(img.Image im, ChartLocation loc,
       final cut = list.length ~/ 10;
       final kept = list.sublist(cut, list.length - cut);
       final m = kept.reduce((s, v) => s + v) / kept.length;
-      mean.add(m / 255);
+      mean.add(m / maxV);
       var v = 0.0;
       for (final k in kept) {
         v += (k - m) * (k - m);
       }
-      sd = math.max(sd, math.sqrt(v / kept.length) / 255);
-      if (m >= 253.5) clip = true;
+      sd = math.max(sd, math.sqrt(v / kept.length) / maxV);
+      if (m >= maxV * 0.994) clip = true;
     }
     rgb.add(mean);
     noise.add(sd);

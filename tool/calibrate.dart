@@ -4,6 +4,7 @@
 //   dart run tool/calibrate.dart apply profile.json in.jpg out.jpg
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:calibration_couleur/core/engine.dart';
 
@@ -34,7 +35,17 @@ Future<void> main(List<String> args) async {
     final profile = ColorProfile.fromJson(
         jsonDecode(File(args[1]).readAsStringSync()) as Map<String, dynamic>);
     final bytes = File(args[2]).readAsBytesSync();
-    File(args[3]).writeAsBytesSync(correctJpeg(bytes, profile));
+    final Uint8List out;
+    if (isDng(bytes)) {
+      final photo = Photo.decode(bytes);
+      out = correctRaw(photo.raw!, profile,
+          args[3].toLowerCase().endsWith('.tif') || args[3].toLowerCase().endsWith('.tiff')
+              ? RawOutput.tiff16AdobeRgb
+              : RawOutput.jpegSrgb);
+    } else {
+      out = correctJpeg(bytes, profile);
+    }
+    File(args[3]).writeAsBytesSync(out);
   } else {
     stderr.writeln('usage: measure chart.jpg profile.json | apply profile.json in.jpg out.jpg');
     exit(64);

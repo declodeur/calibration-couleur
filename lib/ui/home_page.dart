@@ -128,8 +128,8 @@ class _HomePageState extends State<HomePage> {
       setState(() => _shownCorrected = null);
       return;
     }
-    final space = photo.space;
-    final corrected = await correctPreviewJob(src, space, profile);
+    final corrected =
+        await displayJob(src, photo.space, profile, photo.isRaw);
     final shown = await _toUiImage(corrected);
     if (mounted) setState(() => _shownCorrected = shown);
   }
@@ -137,13 +137,21 @@ class _HomePageState extends State<HomePage> {
   // ---------------------------------------------------------------- actions
 
   Future<void> _openPhoto() async {
+    // Android does not know every RAW MIME type: list all files there and
+    // check the extension here.
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Ouvrir une photo JPEG',
-      type: FileType.custom,
-      allowedExtensions: const ['jpg', 'jpeg'],
+      dialogTitle: 'Ouvrir une photo JPEG ou RAW (DNG)',
+      type: Platform.isAndroid ? FileType.any : FileType.custom,
+      allowedExtensions:
+          Platform.isAndroid ? null : const ['jpg', 'jpeg', 'dng'],
     );
     if (files.isEmpty) return;
     final file = files.first;
+    final ext = file.name.toLowerCase().split('.').last;
+    if (!const ['jpg', 'jpeg', 'dng'].contains(ext)) {
+      _toast('Formats acceptés : JPEG et DNG.');
+      return;
+    }
     await _openBytes(file.name, file.readAsBytes);
   }
 
@@ -157,7 +165,9 @@ class _HomePageState extends State<HomePage> {
       final photo = await decodePhotoJob(bytes, name);
       final image = photo.image;
       final preview = await previewJob(image);
-      final shown = await _toUiImage(preview);
+      final shown = await _toUiImage(photo.isRaw
+          ? await displayJob(preview, photo.space, null, true)
+          : preview);
       setState(() {
         _photo = photo;
         _previewSrc = preview;
@@ -174,6 +184,11 @@ class _HomePageState extends State<HomePage> {
       if (!photo.spaceFromIcc) {
         _toast('Pas de profil ICC lisible dans la photo : sRGB supposé.');
       }
+      _warnKindMismatch();
+      final notes = photo.raw?.notes
+          .where((n) => n.contains('non appliquée') || n.contains('ignoré'))
+          .toList();
+      if (notes != null && notes.isNotEmpty) _toast(notes.join(' · '));
       await _refreshCorrected();
     });
   }
@@ -193,8 +208,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _useMeasurement(ChartMeasurement m) async {
-    // Keep the dosage chosen earlier.
-    final profile = m.profile.withMix(_profile?.mix ?? CorrectionMix.full);
+    final profile = m.profile;
     setState(() {
       _chart = m.location;
       _profile = profile;
@@ -238,6 +252,7 @@ class _HomePageState extends State<HomePage> {
         _showCorrected = true;
       });
       unawaited(_rememberProfile(p));
+      _warnKindMismatch();
       await _refreshCorrected();
     });
   }
@@ -261,20 +276,65 @@ class _HomePageState extends State<HomePage> {
     final photo = _photo, profile = _profile;
     if (photo == null || profile == null) return;
     final quality = _quality;
+    final raw = photo.raw;
+    RawOutput? format;
+    if (raw != null) {
+      format = await _askRawFormat();
+      if (format == null) return;
+    }
     final out = await _run('Correction de la photo en pleine définition…',
         () async {
-      final bytes = photo.bytes;
-      return correctJpegJob(bytes, profile, quality);
+      if (raw != null) return correctRawJob(raw, profile, format!, quality);
+      return correctJpegJob(photo.bytes, profile, quality);
     });
     if (out == null) return;
+    final tiff = format == RawOutput.tiff16AdobeRgb;
     final uri = await FilePicker.saveFile(
       dialogTitle: 'Enregistrer la photo corrigée',
-      fileName: '${_baseName(photo.name ?? 'photo')}_calibree.jpg',
+      fileName:
+          '${_baseName(photo.name ?? 'photo')}_calibree.${tiff ? 'tif' : 'jpg'}',
       bytes: out,
-      mimeType: 'image/jpeg',
+      mimeType: tiff ? 'image/tiff' : 'image/jpeg',
     );
     if (uri != null) _toast('Photo enregistrée.');
   }
+
+
+  /// A profile measured on a JPEG does not suit a RAW file, and the reverse.
+  void _warnKindMismatch() {
+    final photo = _photo, p = _profile;
+    if (photo == null || p == null) return;
+    final kind = photo.isRaw ? 'raw' : 'jpeg';
+    if (p.sourceKind != kind) {
+      _toast(p.sourceKind == 'raw'
+          ? 'Attention : ce profil a été mesuré sur un RAW, cette photo est un JPEG.'
+          : 'Attention : ce profil a été mesuré sur un JPEG, cette photo est un RAW.');
+    }
+  }
+
+  Future<RawOutput?> _askRawFormat() => showDialog<RawOutput>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Format d\'enregistrement'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.pop(context, RawOutput.tiff16AdobeRgb),
+              child: const ListTile(
+                title: Text('TIFF 16 bits, Adobe RGB'),
+                subtitle: Text('Toute la précision du RAW, pour la retouche'),
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, RawOutput.jpegSrgb),
+              child: const ListTile(
+                title: Text('JPEG, sRGB'),
+                subtitle: Text('Léger, s\'affiche correctement partout'),
+              ),
+            ),
+          ],
+        ),
+      );
 
   String _baseName(String name) {
     final i = name.lastIndexOf('.');

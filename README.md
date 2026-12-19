@@ -6,7 +6,8 @@ correction à d'autres photos.
 
 ## Utilisation
 
-1. **Ouvrir une photo** (JPEG).
+1. **Ouvrir une photo** : JPEG, ou RAW au format DNG (Bayer, non compressé ou
+   compacté, testé avec un Honor BVL-N49).
 2. Soit **Mesurer la mire** : la mire est trouvée automatiquement (n'importe
    quelle orientation, perspective modérée). Si elle n'est pas trouvée, ou pour
    la placer soi-même, **Placer les coins** : toucher le centre des patchs 1
@@ -15,7 +16,8 @@ correction à d'autres photos.
    dernier profil utilisé est conservé d'une session à l'autre.
 3. **Enregistrer la photo** : même définition, mêmes métadonnées (EXIF, XMP,
    IPTC, orientation) et même profil ICC que l'original. Seules les couleurs
-   changent.
+   changent. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
+   les métadonnées EXIF / GPS du DNG.
 
 **Doser la correction** applique la correction en partie : trois curseurs
 (Luminosité, Teinte, Saturation) de 0 à 100 %, mélangés dans l'espace CIE LCh.
@@ -47,6 +49,16 @@ passé en argument est ouvert au démarrage.
 - **Rapport** : ΔE2000 avant / après sur chaque patch, et ΔE en validation
   croisée (patch retiré du calcul) : une estimation prudente de la précision sur
   les couleurs situées entre les patchs.
+
+## RAW (DNG)
+
+Le DNG est développé dans l'application : niveaux de noir et de blanc, correction
+du vignetage du fichier (GainMap), dématriçage Malvar-He-Cutler, balance des
+blancs et matrices couleur du DNG (interpolées selon la température), vers du
+ProPhoto RGB linéaire 16 bits. La mire est mesurée sur ces données, et la
+correction est appliquée en 16 bits avant l'enregistrement. Un profil mesuré sur
+un RAW ne convient qu'aux RAW (et de même pour les JPEG) : l'application prévient
+en cas de mélange.
 
 ## Développement
 
