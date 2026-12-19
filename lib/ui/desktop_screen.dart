@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/engine.dart';
+import '../version.dart';
 import 'app_state.dart';
 import 'compare_view.dart';
 import 'parts.dart';
@@ -88,6 +89,13 @@ class _DesktopScreenState extends State<DesktopScreen> {
       child: Row(
         children: [
           Text('Calibration couleur', style: theme.textTheme.titleMedium),
+          const SizedBox(width: 8),
+          Text(
+            'v$appVersion',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
           const SizedBox(width: 16),
           if (ph != null)
             Expanded(

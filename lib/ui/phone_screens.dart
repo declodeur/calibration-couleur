@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/engine.dart';
+import '../version.dart';
 import 'app_state.dart';
 import 'compare_view.dart';
 import 'parts.dart';
@@ -102,6 +103,16 @@ class HomeScreen extends StatelessWidget {
                               _go(context, () => state.openPath(r.path)),
                         ),
                     ],
+                    const SizedBox(height: 16),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        'Version $appVersion',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
