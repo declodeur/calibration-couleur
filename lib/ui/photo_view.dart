@@ -1,0 +1,151 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../core/engine.dart';
+
+/// Shows the photo (zoomable) with the detected chart grid or the corners
+/// being placed by hand. Taps are reported in full-resolution pixels.
+class PhotoView extends StatefulWidget {
+  final ui.Image image;
+  final int fullWidth, fullHeight;
+  final ChartLocation? chart;
+  final List<math.Point<double>>? manualPoints;
+  final ValueChanged<math.Point<double>>? onTap;
+
+  const PhotoView({
+    super.key,
+    required this.image,
+    required this.fullWidth,
+    required this.fullHeight,
+    this.chart,
+    this.manualPoints,
+    this.onTap,
+  });
+
+  @override
+  State<PhotoView> createState() => _PhotoViewState();
+}
+
+class _PhotoViewState extends State<PhotoView> {
+  final _controller = TransformationController();
+
+  @override
+  void initState() {
+    super.initState();
+    // Repaint the overlay so lines keep the same thickness when zooming.
+    _controller.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, box) {
+      final s = math.min(box.maxWidth / widget.fullWidth,
+          box.maxHeight / widget.fullHeight);
+      final w = widget.fullWidth * s, h = widget.fullHeight * s;
+      return InteractiveViewer(
+        transformationController: _controller,
+        maxScale: 20,
+        child: Center(
+          child: GestureDetector(
+            onTapUp: widget.onTap == null
+                ? null
+                : (d) => widget.onTap!(math.Point(
+                    d.localPosition.dx / s, d.localPosition.dy / s)),
+            child: MouseRegion(
+              cursor: widget.onTap == null
+                  ? MouseCursor.defer
+                  : SystemMouseCursors.precise,
+              child: CustomPaint(
+                size: Size(w, h),
+                painter: _Painter(widget.image, s, widget.chart,
+                    widget.manualPoints, _controller.value.getMaxScaleOnAxis()),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _Painter extends CustomPainter {
+  final ui.Image image;
+  final double scale; // full-res pixel -> widget
+  final ChartLocation? chart;
+  final List<math.Point<double>>? manual;
+  final double zoom;
+  _Painter(this.image, this.scale, this.chart, this.manual, this.zoom);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Offset.zero & size,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+    Offset o(math.Point<double> p) => Offset(p.x * scale, p.y * scale);
+    final stroke = 1.5 / zoom;
+
+    final c = chart;
+    if (c != null) {
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..color = Colors.white;
+      final shadow = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke * 2.5
+        ..color = Colors.black54;
+      for (final p in ChartSpec.patches) {
+        final q = c.patchQuad(p);
+        final path = Path()..addPolygon([for (final v in q) o(v)], true);
+        canvas.drawPath(path, shadow);
+        canvas.drawPath(path, paint);
+      }
+      final tp = TextPainter(textDirection: TextDirection.ltr);
+      for (final p in const [1, 7, 22, 28]) {
+        final at = o(c.center(ChartSpec.patches[p - 1]));
+        tp.text = TextSpan(
+            text: '$p',
+            style: TextStyle(
+                color: Colors.white,
+                fontSize: 14 / zoom,
+                fontWeight: FontWeight.bold,
+                shadows: const [Shadow(blurRadius: 3)]));
+        tp.layout();
+        tp.paint(canvas, at - Offset(tp.width / 2, tp.height / 2));
+      }
+    }
+
+    final m = manual;
+    if (m != null) {
+      final fill = Paint()..color = Colors.amber;
+      final ring = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke * 2
+        ..color = Colors.black;
+      for (final p in m) {
+        canvas.drawCircle(o(p), 6 / zoom, fill);
+        canvas.drawCircle(o(p), 6 / zoom, ring);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _Painter old) =>
+      old.image != image ||
+      old.chart != chart ||
+      old.manual != manual ||
+      (old.manual?.length ?? 0) != (manual?.length ?? 0) ||
+      old.zoom != zoom ||
+      old.scale != scale;
+}

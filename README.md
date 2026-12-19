@@ -1,0 +1,58 @@
+# Calibration couleur
+
+Application Windows et Android qui calibre les couleurs d'une photo JPEG avec
+la mire **Scuadra ColorMix Medium** (28 patchs), puis applique la même
+correction à d'autres photos.
+
+## Utilisation
+
+1. **Ouvrir une photo** (JPEG).
+2. Soit **Mesurer la mire** : la mire est trouvée automatiquement (n'importe
+   quelle orientation, perspective modérée). Si elle n'est pas trouvée, ou pour
+   la placer soi-même, **Placer les coins** : toucher le centre des patchs 1
+   (bleu), 7 (jaune), 22 (blanc) et 28 (noir).
+   Soit **Charger un profil** enregistré, ou garder le profil précédent : le
+   dernier profil utilisé est conservé d'une session à l'autre.
+3. **Enregistrer la photo** : même définition, mêmes métadonnées (EXIF, XMP,
+   IPTC, orientation) et même profil ICC que l'original. Seules les couleurs
+   changent.
+
+**Enregistrer le profil** produit un fichier `.json` réutilisable. Le bouton
+**Rapport** montre la précision patch par patch (ΔE2000).
+
+Sous Windows, on peut aussi ouvrir une photo avec « Ouvrir avec » : le fichier
+passé en argument est ouvert au démarrage.
+
+## Méthode
+
+- **Références** : les valeurs Adobe RGB (1998) imprimées sur la carte, converties
+  en Lab D50. Le Lab imprimé de la carte contient des erreurs (patchs 15, 16,
+  19, 20, 21), il n'est pas utilisé.
+- **Espace de travail** : celui de la photo (profil ICC intégré, sRGB par défaut),
+  en lumière linéaire. La photo corrigée reste dans son espace d'origine.
+- **Correction**, en trois étages :
+  1. une courbe de tons par canal, calée sur les 7 gris (exposition, balance des
+     blancs, contraste) ;
+  2. une correction globale racine-polynomiale (r, g, b, √rg, √gb, √rb), dont les
+     lignes somment à 1 pour garder les gris neutres ;
+  3. une correction locale lisse (fonctions radiales gaussiennes) qui amène chaque
+     patch exactement sur sa référence et s'éteint loin des couleurs de la mire.
+     Sa largeur est choisie par validation croisée.
+- La correction est figée dans une **LUT 3D 33³** appliquée par interpolation
+  tétraédrique.
+- **Rapport** : ΔE2000 avant / après sur chaque patch, et ΔE en validation
+  croisée (patch retiré du calcul) : une estimation prudente de la précision sur
+  les couleurs situées entre les patchs.
+
+## Développement
+
+```
+flutter test                      # tests du moteur
+dart run tool/calibrate.dart measure mire.jpg profil.json
+dart run tool/calibrate.dart apply profil.json photo.jpg photo_calibree.jpg
+```
+
+Le moteur (`lib/core`) est en Dart pur ; l'interface est dans `lib/ui`.
+Les builds Windows et Android sont produits par GitHub Actions
+(onglet *Actions*, artefacts `calibration-couleur-windows` et
+`calibration-couleur-android`).
