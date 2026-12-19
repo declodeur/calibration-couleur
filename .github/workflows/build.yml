@@ -55,3 +55,30 @@ jobs:
         with:
           name: calibration-couleur-windows
           path: build/windows/x64/runner/Release/
+
+  release:
+    # Each push to main publishes a downloadable release (Windows zip + APK).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Package
+        run: |
+          cd dist
+          (cd calibration-couleur-windows && zip -qr ../calibration-couleur-windows.zip .)
+          mv calibration-couleur-android/app-release.apk calibration-couleur.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: Calibration couleur 0.1.${{ github.run_number }}
+          body: |
+            - Windows : télécharger `calibration-couleur-windows.zip`, dézipper, lancer `calibration_couleur.exe`.
+            - Android : télécharger `calibration-couleur.apk` sur le téléphone et l'installer.
+          files: |
+            dist/calibration-couleur-windows.zip
+            dist/calibration-couleur.apk
