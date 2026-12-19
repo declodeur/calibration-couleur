@@ -14,7 +14,11 @@ class PhotoView extends StatefulWidget {
   final List<math.Point<double>>? manualPoints;
   final ValueChanged<math.Point<double>>? onTap;
 
+  /// Shared with another view to keep two images aligned (comparison).
+  final TransformationController? controller;
+
   const PhotoView({
+    this.controller,
     super.key,
     required this.image,
     required this.fullWidth,
@@ -29,18 +33,32 @@ class PhotoView extends StatefulWidget {
 }
 
 class _PhotoViewState extends State<PhotoView> {
-  final _controller = TransformationController();
+  TransformationController? _own;
+  TransformationController get _controller =>
+      widget.controller ?? (_own ??= TransformationController());
+
+  void _repaint() => setState(() {});
 
   @override
   void initState() {
     super.initState();
     // Repaint the overlay so lines keep the same thickness when zooming.
-    _controller.addListener(() => setState(() {}));
+    _controller.addListener(_repaint);
+  }
+
+  @override
+  void didUpdateWidget(PhotoView old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      (old.controller ?? _own)?.removeListener(_repaint);
+      _controller.addListener(_repaint);
+    }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller.removeListener(_repaint);
+    _own?.dispose();
     super.dispose();
   }
 
