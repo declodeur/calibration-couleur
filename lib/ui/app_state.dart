@@ -27,26 +27,32 @@ class RecentPhoto {
   final DateTime when;
   final bool corrected;
   final String? thumbnail; // small JPEG in the support folder
-  RecentPhoto(this.path, this.name, this.raw, this.when, this.corrected,
-      this.thumbnail);
+  RecentPhoto(
+    this.path,
+    this.name,
+    this.raw,
+    this.when,
+    this.corrected,
+    this.thumbnail,
+  );
 
   Map<String, dynamic> toJson() => {
-        'path': path,
-        'name': name,
-        'raw': raw,
-        'when': when.toIso8601String(),
-        'corrected': corrected,
-        if (thumbnail != null) 'thumbnail': thumbnail,
-      };
+    'path': path,
+    'name': name,
+    'raw': raw,
+    'when': when.toIso8601String(),
+    'corrected': corrected,
+    if (thumbnail != null) 'thumbnail': thumbnail,
+  };
 
   static RecentPhoto fromJson(Map<String, dynamic> j) => RecentPhoto(
-        j['path'] as String,
-        j['name'] as String,
-        j['raw'] as bool? ?? false,
-        DateTime.parse(j['when'] as String),
-        j['corrected'] as bool? ?? false,
-        j['thumbnail'] as String?,
-      );
+    j['path'] as String,
+    j['name'] as String,
+    j['raw'] as bool? ?? false,
+    DateTime.parse(j['when'] as String),
+    j['corrected'] as bool? ?? false,
+    j['thumbnail'] as String?,
+  );
 }
 
 /// Everything the screens show and every action they offer. The phone and
@@ -77,6 +83,14 @@ class AppState extends ChangeNotifier {
   String? busy;
   int quality = 95;
   bool captureRaw = false;
+
+  /// Before / after shown on the photo, and whether the patch squares of
+  /// the detected chart are drawn on it.
+  bool showAfter = true;
+  bool showGrid = false;
+
+  /// Zoom and pan of the photo, kept when switching before / after.
+  final viewer = TransformationController();
   List<RecentPhoto> recents = [];
 
   static const cornerHelp = [
@@ -108,6 +122,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    viewer.dispose();
     _messages.close();
     super.dispose();
   }
@@ -128,7 +143,8 @@ class AppState extends ChangeNotifier {
       final f = await _file('dernier_profil.json');
       if (await f.exists()) {
         activeProfile = ColorProfile.fromJson(
-            jsonDecode(await f.readAsString()) as Map<String, dynamic>);
+          jsonDecode(await f.readAsString()) as Map<String, dynamic>,
+        );
       }
     } catch (_) {
       // A broken remembered profile is simply ignored.
@@ -139,6 +155,7 @@ class AppState extends ChangeNotifier {
         final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
         quality = j['quality'] as int? ?? quality;
         captureRaw = j['captureRaw'] as bool? ?? captureRaw;
+        showGrid = j['showGrid'] as bool? ?? showGrid;
       }
     } catch (_) {}
     try {
@@ -146,7 +163,7 @@ class AppState extends ChangeNotifier {
       if (await f.exists()) {
         recents = [
           for (final j in jsonDecode(await f.readAsString()) as List)
-            RecentPhoto.fromJson(j as Map<String, dynamic>)
+            RecentPhoto.fromJson(j as Map<String, dynamic>),
         ];
         recents.removeWhere((r) => !File(r.path).existsSync());
       }
@@ -168,39 +185,68 @@ class AppState extends ChangeNotifier {
   Future<void> _saveSettings() async {
     try {
       await (await _file('reglages.json')).writeAsString(
-          jsonEncode({'quality': quality, 'captureRaw': captureRaw}));
+        jsonEncode({
+          'quality': quality,
+          'captureRaw': captureRaw,
+          'showGrid': showGrid,
+        }),
+      );
     } catch (_) {}
   }
 
   Future<void> _saveRecents() async {
     try {
-      await (await _file('recentes.json')).writeAsString(
-          jsonEncode([for (final r in recents) r.toJson()]));
+      await (await _file('recentes.json'))
+          .writeAsString(jsonEncode([for (final r in recents) r.toJson()]));
     } catch (_) {}
   }
 
-  Future<void> _addRecent(String path, String name, bool raw,
-      {bool corrected = false, img.Image? thumbSource}) async {
+  Future<void> _addRecent(
+    String path,
+    String name,
+    bool raw, {
+    bool corrected = false,
+    img.Image? thumbSource,
+  }) async {
     String? thumb;
     final old = recents.where((r) => r.path == path).firstOrNull;
     if (thumbSource != null) {
       try {
-        final small = img.copyResize(thumbSource,
-            width: thumbSource.width >= thumbSource.height ? 160 : null,
-            height: thumbSource.width < thumbSource.height ? 160 : null);
-        final f = await _file('vignette_${path.hashCode.toRadixString(16)}.jpg');
+        final small = img.copyResize(
+          thumbSource,
+          width: thumbSource.width >= thumbSource.height ? 160 : null,
+          height: thumbSource.width < thumbSource.height ? 160 : null,
+        );
+        final f = await _file(
+          'vignette_${path.hashCode.toRadixString(16)}.jpg',
+        );
         await f.writeAsBytes(img.encodeJpg(small, quality: 80));
         thumb = f.path;
       } catch (_) {}
     }
     recents.removeWhere((r) => r.path == path);
     recents.insert(
-        0,
-        RecentPhoto(path, name, raw, DateTime.now(),
-            corrected || (old?.corrected ?? false), thumb ?? old?.thumbnail));
+      0,
+      RecentPhoto(
+        path,
+        name,
+        raw,
+        DateTime.now(),
+        corrected || (old?.corrected ?? false),
+        thumb ?? old?.thumbnail,
+      ),
+    );
     if (recents.length > 6) recents = recents.sublist(0, 6);
     notifyListeners();
     await _saveRecents();
+  }
+
+  void toggleAfter() => _set(() => showAfter = !showAfter);
+  void setShowAfter(bool v) => _set(() => showAfter = v);
+
+  void toggleGrid() {
+    _set(() => showGrid = !showGrid);
+    _saveSettings();
   }
 
   void setQuality(int q) {
@@ -225,8 +271,13 @@ class AppState extends ChangeNotifier {
   Future<ui.Image> _toUiImage(img.Image im) {
     final rgba = im.convert(numChannels: 4, alpha: 255);
     final c = Completer<ui.Image>();
-    ui.decodeImageFromPixels(rgba.toUint8List(), im.width, im.height,
-        ui.PixelFormat.rgba8888, c.complete);
+    ui.decodeImageFromPixels(
+      rgba.toUint8List(),
+      im.width,
+      im.height,
+      ui.PixelFormat.rgba8888,
+      c.complete,
+    );
     return c.future;
   }
 
@@ -255,8 +306,9 @@ class AppState extends ChangeNotifier {
     final files = await FilePicker.pickFiles(
       dialogTitle: 'Ouvrir une photo JPEG ou RAW (DNG)',
       type: Platform.isAndroid ? FileType.any : FileType.custom,
-      allowedExtensions:
-          Platform.isAndroid ? null : const ['jpg', 'jpeg', 'dng'],
+      allowedExtensions: Platform.isAndroid
+          ? null
+          : const ['jpg', 'jpeg', 'dng'],
     );
     if (files.isEmpty) return false;
     final file = files.first;
@@ -269,14 +321,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> openPath(String path) => _open(
-      path.split(RegExp(r'[\\/]')).last, () => File(path).readAsBytes(),
-      path: path);
+    path.split(RegExp(r'[\\/]')).last,
+    () => File(path).readAsBytes(),
+    path: path,
+  );
 
   /// Opens the phone's camera. Returns true once the new photo is open.
   Future<bool> capture() async {
     try {
-      final r = await _camera.invokeMapMethod<String, dynamic>(
-          'capture', {'raw': captureRaw});
+      final r = await _camera.invokeMapMethod<String, dynamic>('capture', {
+        'raw': captureRaw,
+      });
       if (r == null) return false;
       final raw = r['raw'] as bool? ?? false;
       if (raw != captureRaw) {
@@ -297,8 +352,11 @@ class AppState extends ChangeNotifier {
     _saveSettings();
   }
 
-  Future<bool> _open(String name, Future<Uint8List> Function() read,
-      {String? path}) async {
+  Future<bool> _open(
+    String name,
+    Future<Uint8List> Function() read, {
+    String? path,
+  }) async {
     final ok = await _run('Ouverture de $name…', () async {
       final bytes = await read();
       final ph = await decodePhotoJob(bytes, name);
@@ -318,6 +376,8 @@ class AppState extends ChangeNotifier {
         chartState = ChartState.searching;
         manual = null;
         source = CorrectionSource.profile;
+        showAfter = true;
+        viewer.value = Matrix4.identity();
       });
       if (!ph.spaceFromIcc) {
         _say('Pas de profil ICC lisible dans la photo : sRGB supposé.');
@@ -379,7 +439,9 @@ class AppState extends ChangeNotifier {
     final corners = List<math.Point<double>>.from(pts);
     _set(() => manual = null);
     final m = await _run(
-        'Mesure de la mire…', () => measureManualJob(ph, corners));
+      'Mesure de la mire…',
+      () => measureManualJob(ph, corners),
+    );
     if (m != null) await _useMeasurement(m);
   }
 
@@ -413,8 +475,7 @@ class AppState extends ChangeNotifier {
     if (files.isEmpty) return;
     await _run('Chargement du profil…', () async {
       final text = utf8.decode(await files.first.readAsBytes());
-      final p =
-          ColorProfile.fromJson(jsonDecode(text) as Map<String, dynamic>);
+      final p = ColorProfile.fromJson(jsonDecode(text) as Map<String, dynamic>);
       _set(() {
         activeProfile = p;
         source = CorrectionSource.profile;
@@ -429,7 +490,8 @@ class AppState extends ChangeNotifier {
     if (p == null) return;
     final base = baseName(p.sourceName ?? 'profil');
     final bytes = Uint8List.fromList(
-        utf8.encode(const JsonEncoder.withIndent('  ').convert(p.toJson())));
+      utf8.encode(const JsonEncoder.withIndent('  ').convert(p.toJson())),
+    );
     final uri = await FilePicker.saveFile(
       dialogTitle: 'Enregistrer le profil',
       fileName: '${base}_profil.json',
@@ -491,7 +553,9 @@ class AppState extends ChangeNotifier {
     }
     final path = photoPath;
     if (path != null) {
-      unawaited(_addRecent(path, ph.name ?? 'photo', ph.isRaw, corrected: true));
+      unawaited(
+        _addRecent(path, ph.name ?? 'photo', ph.isRaw, corrected: true),
+      );
     }
     _say('Photo enregistrée.');
     return true;

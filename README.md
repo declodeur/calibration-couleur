@@ -26,8 +26,15 @@ correction à d'autres photos.
 Luminosité et trois curseurs (Luminosité, Teinte, Saturation) de 0 à 100 %,
 mélangés dans l'espace CIE LCh. Le dosage est enregistré dans le profil.
 
-La comparaison avant / après se fait en faisant glisser la séparation au
-milieu de la photo (sous Windows : Avant, Comparer ou Après en haut).
+Un clic (ou une touche sur le téléphone) sur la photo passe de l'après à
+l'avant et inversement, sans perdre le zoom ; sous Windows, aussi la barre
+d'espace. Les carrés de la mire détectée s'affichent ou se masquent avec le
+bouton grille (touche G sous Windows).
+
+Le dosage se comporte comme une exposition : *Couleurs* garde la luminosité
+de l'original et applique les teintes et la saturation corrigées à cette
+luminosité ; *Luminosité* corrige l'exposition en gardant les couleurs
+d'origine, sans les délaver ni les sursaturer.
 **Rapport** montre la précision patch par patch (ΔE2000), **Enregistrer le
 profil** produit un fichier `.json` réutilisable.
 

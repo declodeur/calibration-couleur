@@ -34,11 +34,12 @@ class CalibrationApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF3B6EA8), brightness: Brightness.dark),
+          seedColor: const Color(0xFF3B6EA8),
+          brightness: Brightness.dark,
+        ),
         useMaterial3: true,
       ),
-      builder: (context, child) =>
-          MessageListener(state: state, child: child!),
+      builder: (context, child) => MessageListener(state: state, child: child!),
       home: _desktop ? DesktopScreen(state: state) : HomeScreen(state: state),
     );
   }

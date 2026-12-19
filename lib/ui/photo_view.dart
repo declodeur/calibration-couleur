@@ -17,8 +17,12 @@ class PhotoView extends StatefulWidget {
   /// Shared with another view to keep two images aligned (comparison).
   final TransformationController? controller;
 
+  /// Shows a hand cursor: a click does something (switch before / after).
+  final bool pointer;
+
   const PhotoView({
     this.controller,
+    this.pointer = false,
     super.key,
     required this.image,
     required this.fullWidth,
@@ -64,33 +68,48 @@ class _PhotoViewState extends State<PhotoView> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, box) {
-      final s = math.min(box.maxWidth / widget.fullWidth,
-          box.maxHeight / widget.fullHeight);
-      final w = widget.fullWidth * s, h = widget.fullHeight * s;
-      return InteractiveViewer(
-        transformationController: _controller,
-        maxScale: 20,
-        child: Center(
-          child: GestureDetector(
-            onTapUp: widget.onTap == null
-                ? null
-                : (d) => widget.onTap!(math.Point(
-                    d.localPosition.dx / s, d.localPosition.dy / s)),
-            child: MouseRegion(
-              cursor: widget.onTap == null
-                  ? MouseCursor.defer
-                  : SystemMouseCursors.precise,
-              child: CustomPaint(
-                size: Size(w, h),
-                painter: _Painter(widget.image, s, widget.chart,
-                    widget.manualPoints, _controller.value.getMaxScaleOnAxis()),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final s = math.min(
+          box.maxWidth / widget.fullWidth,
+          box.maxHeight / widget.fullHeight,
+        );
+        final w = widget.fullWidth * s, h = widget.fullHeight * s;
+        return InteractiveViewer(
+          transformationController: _controller,
+          maxScale: 20,
+          child: Center(
+            child: GestureDetector(
+              onTapUp: widget.onTap == null
+                  ? null
+                  : (d) => widget.onTap!(
+                      math.Point(
+                        d.localPosition.dx / s,
+                        d.localPosition.dy / s,
+                      ),
+                    ),
+              child: MouseRegion(
+                cursor: widget.onTap == null
+                    ? MouseCursor.defer
+                    : widget.pointer
+                    ? SystemMouseCursors.click
+                    : SystemMouseCursors.precise,
+                child: CustomPaint(
+                  size: Size(w, h),
+                  painter: _Painter(
+                    widget.image,
+                    s,
+                    widget.chart,
+                    widget.manualPoints,
+                    _controller.value.getMaxScaleOnAxis(),
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }
 
@@ -133,12 +152,14 @@ class _Painter extends CustomPainter {
       for (final p in const [1, 7, 22, 28]) {
         final at = o(c.center(ChartSpec.patches[p - 1]));
         tp.text = TextSpan(
-            text: '$p',
-            style: TextStyle(
-                color: Colors.white,
-                fontSize: 14 / zoom,
-                fontWeight: FontWeight.bold,
-                shadows: const [Shadow(blurRadius: 3)]));
+          text: '$p',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 14 / zoom,
+            fontWeight: FontWeight.bold,
+            shadows: const [Shadow(blurRadius: 3)],
+          ),
+        );
         tp.layout();
         tp.paint(canvas, at - Offset(tp.width / 2, tp.height / 2));
       }

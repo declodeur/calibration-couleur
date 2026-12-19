@@ -20,7 +20,9 @@ class MonotoneCurve {
 
   factory MonotoneCurve(List<double> xs, List<double> ys) {
     final n = xs.length;
-    final d = [for (var i = 0; i < n - 1; i++) (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])];
+    final d = [
+      for (var i = 0; i < n - 1; i++) (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]),
+    ];
     final m = List<double>.filled(n, 0);
     m[0] = d.first;
     m[n - 1] = d.last;
@@ -63,8 +65,9 @@ class MonotoneCurve {
 
   Map<String, dynamic> toJson() => {'x': x, 'y': y};
   factory MonotoneCurve.fromJson(Map<String, dynamic> j) => MonotoneCurve(
-      [for (final v in j['x'] as List) (v as num).toDouble()],
-      [for (final v in j['y'] as List) (v as num).toDouble()]);
+    [for (final v in j['x'] as List) (v as num).toDouble()],
+    [for (final v in j['y'] as List) (v as num).toDouble()],
+  );
 }
 
 /// Gaussian radial basis correction, in cube-root space.
@@ -74,13 +77,20 @@ class RbfField {
   final List<Vec3> weights;
   RbfField(this.sigma, this.centers, this.weights);
 
-  static RbfField fit(List<Vec3> centers, List<Vec3> residuals, double sigma,
-      double lambda) {
+  static RbfField fit(
+    List<Vec3> centers,
+    List<Vec3> residuals,
+    double sigma,
+    double lambda,
+  ) {
     final n = centers.length;
     final k = List.generate(
+      n,
+      (i) => List.generate(
         n,
-        (i) => List.generate(
-            n, (j) => _phi(_d2(centers[i], centers[j]), sigma) + (i == j ? lambda : 0)));
+        (j) => _phi(_d2(centers[i], centers[j]), sigma) + (i == j ? lambda : 0),
+      ),
+    );
     final w = List.generate(n, (_) => [0.0, 0.0, 0.0]);
     for (var c = 0; c < 3; c++) {
       final s = solve(k, [for (final r in residuals) r[c]]);
@@ -109,12 +119,16 @@ class RbfField {
     return x * x + y * y + z * z;
   }
 
-  Map<String, dynamic> toJson() =>
-      {'sigma': sigma, 'centers': centers, 'weights': weights};
+  Map<String, dynamic> toJson() => {
+    'sigma': sigma,
+    'centers': centers,
+    'weights': weights,
+  };
   factory RbfField.fromJson(Map<String, dynamic> j) => RbfField(
-      (j['sigma'] as num).toDouble(),
-      [for (final c in j['centers'] as List) _vec(c)],
-      [for (final c in j['weights'] as List) _vec(c)]);
+    (j['sigma'] as num).toDouble(),
+    [for (final c in j['centers'] as List) _vec(c)],
+    [for (final c in j['weights'] as List) _vec(c)],
+  );
 }
 
 Vec3 _vec(dynamic l) => [for (final v in l as List) (v as num).toDouble()];
@@ -139,7 +153,7 @@ Vec3 applyGlobal(List<List<double>> m, Vec3 x) {
           v += row[k] * f[k];
         }
         return v;
-      }()
+      }(),
   ];
 }
 
@@ -147,15 +161,41 @@ Vec3 applyGlobal(List<List<double>> m, Vec3 x) {
 /// changes to keep, blended in CIE LCh.
 class CorrectionMix {
   final double lightness, hue, saturation;
-  const CorrectionMix(
-      {this.lightness = 1, this.hue = 1, this.saturation = 1});
+  const CorrectionMix({this.lightness = 1, this.hue = 1, this.saturation = 1});
   static const full = CorrectionMix();
 
   bool get isFull => lightness == 1 && hue == 1 && saturation == 1;
 
-  /// Blends original Lab [o] towards corrected Lab [c].
-  Vec3 blend(Vec3 o, Vec3 c) {
-    final l = o[0] + lightness * (c[0] - o[0]);
+  /// Blends the original colour towards the corrected one, both given as
+  /// XYZ (D50).
+  ///
+  /// Lightness acts like an exposure change: both colours are first brought
+  /// to the same luminance (the blended one), keeping their chromaticity, so
+  /// that their saturation is compared at equal lightness. Comparing chroma
+  /// at different lightness made "Couleurs" garish on a dark photo (bright
+  /// chroma on dark tones) and "Luminosité" washed out (dark chroma on
+  /// brightened tones).
+  Vec3 blendXyz(Vec3 o, Vec3 c) {
+    final lo = xyzToLab(o)[0], lc = xyzToLab(c)[0];
+    final lt = lo + lightness * (lc - lo);
+    // Luminance of lightness lt (L* = 116 f(Y) - 16).
+    final yt = labToXyz([lt, 0, 0])[1];
+    Vec3 at(Vec3 v) {
+      final y = v[1];
+      if (y <= 1e-7) return [0, 0, 0];
+      final k = yt / y;
+      return [v[0] * k, v[1] * k, v[2] * k];
+    }
+
+    final oo = xyzToLab(at(o)), cc = xyzToLab(at(c));
+    // Very dark original: its chromaticity is noise, use the corrected one.
+    final ol = o[1] <= 1e-7 ? cc : oo;
+    final b = blendAtSameLightness(ol, cc);
+    return labToXyz([lt, b[1], b[2]]);
+  }
+
+  /// Blends hue and chroma of two Lab colours of the same lightness.
+  Vec3 blendAtSameLightness(Vec3 o, Vec3 c) {
     final co = math.sqrt(o[1] * o[1] + o[2] * o[2]);
     final cc = math.sqrt(c[1] * c[1] + c[2] * c[2]);
     final ch = co + saturation * (cc - co);
@@ -168,16 +208,19 @@ class CorrectionMix {
     // below a chroma of 4, so greys follow the corrected hue smoothly.
     final t = (co / 4).clamp(0.0, 1.0);
     final h = hc + t * (1 - hue) * d;
-    return [l, ch * math.cos(h), ch * math.sin(h)];
+    return [c[0], ch * math.cos(h), ch * math.sin(h)];
   }
 
-  Map<String, dynamic> toJson() =>
-      {'lightness': lightness, 'hue': hue, 'saturation': saturation};
+  Map<String, dynamic> toJson() => {
+    'lightness': lightness,
+    'hue': hue,
+    'saturation': saturation,
+  };
   factory CorrectionMix.fromJson(Map<String, dynamic> j) => CorrectionMix(
-        lightness: (j['lightness'] as num?)?.toDouble() ?? 1,
-        hue: (j['hue'] as num?)?.toDouble() ?? 1,
-        saturation: (j['saturation'] as num?)?.toDouble() ?? 1,
-      );
+    lightness: (j['lightness'] as num?)?.toDouble() ?? 1,
+    hue: (j['hue'] as num?)?.toDouble() ?? 1,
+    saturation: (j['saturation'] as num?)?.toDouble() ?? 1,
+  );
 }
 
 /// Per-patch accuracy figures (CIEDE2000).
@@ -187,21 +230,28 @@ class PatchReport {
   final double deBefore, deAfter;
   final double? deLeaveOneOut;
   final bool clipped;
-  PatchReport(this.patch, this.measuredLab, this.correctedLab,
-      this.referenceLab, this.deBefore, this.deAfter, this.deLeaveOneOut,
-      this.clipped);
+  PatchReport(
+    this.patch,
+    this.measuredLab,
+    this.correctedLab,
+    this.referenceLab,
+    this.deBefore,
+    this.deAfter,
+    this.deLeaveOneOut,
+    this.clipped,
+  );
 
   Map<String, dynamic> toJson() => {
-        'id': patch.id,
-        'name': patch.name,
-        'measuredLab': _r(measuredLab),
-        'correctedLab': _r(correctedLab),
-        'referenceLab': _r(referenceLab),
-        'dE2000Before': _r1(deBefore),
-        'dE2000After': _r1(deAfter),
-        if (deLeaveOneOut != null) 'dE2000LeaveOneOut': _r1(deLeaveOneOut!),
-        if (clipped) 'clipped': true,
-      };
+    'id': patch.id,
+    'name': patch.name,
+    'measuredLab': _r(measuredLab),
+    'correctedLab': _r(correctedLab),
+    'referenceLab': _r(referenceLab),
+    'dE2000Before': _r1(deBefore),
+    'dE2000After': _r1(deAfter),
+    if (deLeaveOneOut != null) 'dE2000LeaveOneOut': _r1(deLeaveOneOut!),
+    if (clipped) 'clipped': true,
+  };
   static List<double> _r(Vec3 v) => [for (final x in v) _r1(x)];
   static double _r1(double x) => (x * 100).roundToDouble() / 100;
 }
@@ -248,27 +298,28 @@ class ColorProfile {
 
   /// Corrects one linear RGB triplet (profile space).
   ColorProfile withMix(CorrectionMix m) => ColorProfile(
-        spaceName: spaceName,
-        spaceToXyz: spaceToXyz,
-        toneCurves: toneCurves,
-        matrix: matrix,
-        local: local,
-        report: report,
-        sourceName: sourceName,
-        sourceKind: sourceKind,
-        storedSummary: storedSummary,
-        mix: m,
-        created: created,
-      );
+    spaceName: spaceName,
+    spaceToXyz: spaceToXyz,
+    toneCurves: toneCurves,
+    matrix: matrix,
+    local: local,
+    report: report,
+    sourceName: sourceName,
+    sourceKind: sourceKind,
+    storedSummary: storedSummary,
+    mix: m,
+    created: created,
+  );
 
   /// Corrects one linear RGB triplet (profile space), with [mix] applied.
   /// [toXyz] / [fromXyz] convert profile linear RGB to and from XYZ D50.
   Vec3 correctLinearMixed(Vec3 l, Mat3 toXyz, Mat3 fromXyz) {
     final full = correctLinear(l);
     if (mix.isFull) return full;
-    final o = xyzToLab(mulMatVec(toXyz, l));
-    final c = xyzToLab(mulMatVec(toXyz, full));
-    return mulMatVec(fromXyz, labToXyz(mix.blend(o, c)));
+    return mulMatVec(
+      fromXyz,
+      mix.blendXyz(mulMatVec(toXyz, l), mulMatVec(toXyz, full)),
+    );
   }
 
   /// Full correction of one linear RGB triplet (profile space).
@@ -297,35 +348,39 @@ class ColorProfile {
   }
 
   Map<String, dynamic> toJson() => {
-        'format': formatId,
-        'version': formatVersion,
-        'chart': ChartSpec.name,
-        'created': created.toIso8601String(),
-        if (sourceName != null) 'source': sourceName,
-        'sourceKind': sourceKind,
-        'space': {'name': spaceName, 'toXyzD50': spaceToXyz},
-        'toneCurves': [for (final c in toneCurves) c.toJson()],
-        'matrix': matrix,
-        'mix': mix.toJson(),
-        if (local != null) 'local': local!.toJson(),
-        if (report.isNotEmpty) 'summary': {
-          'dE2000MeanBefore': PatchReport._r1(meanDeBefore),
-          'dE2000MeanAfter': PatchReport._r1(meanDeAfter),
-          'dE2000MaxAfter': PatchReport._r1(maxDeAfter),
-          if (meanDeLeaveOneOut != null)
-            'dE2000MeanLeaveOneOut': PatchReport._r1(meanDeLeaveOneOut!),
-        },
-        if (report.isNotEmpty) 'patches': [for (final r in report) r.toJson()],
-        if (report.isEmpty && storedSummary != null) 'summary': storedSummary,
-      };
+    'format': formatId,
+    'version': formatVersion,
+    'chart': ChartSpec.name,
+    'created': created.toIso8601String(),
+    if (sourceName != null) 'source': sourceName,
+    'sourceKind': sourceKind,
+    'space': {'name': spaceName, 'toXyzD50': spaceToXyz},
+    'toneCurves': [for (final c in toneCurves) c.toJson()],
+    'matrix': matrix,
+    'mix': mix.toJson(),
+    if (local != null) 'local': local!.toJson(),
+    if (report.isNotEmpty)
+      'summary': {
+        'dE2000MeanBefore': PatchReport._r1(meanDeBefore),
+        'dE2000MeanAfter': PatchReport._r1(meanDeAfter),
+        'dE2000MaxAfter': PatchReport._r1(maxDeAfter),
+        if (meanDeLeaveOneOut != null)
+          'dE2000MeanLeaveOneOut': PatchReport._r1(meanDeLeaveOneOut!),
+      },
+    if (report.isNotEmpty) 'patches': [for (final r in report) r.toJson()],
+    if (report.isEmpty && storedSummary != null) 'summary': storedSummary,
+  };
 
   factory ColorProfile.fromJson(Map<String, dynamic> j) {
     if (j['format'] != formatId) {
-      throw const FormatException("Ce fichier n'est pas un profil de calibration");
+      throw const FormatException(
+        "Ce fichier n'est pas un profil de calibration",
+      );
     }
     if ((j['version'] as num) > formatVersion) {
       throw const FormatException(
-          'Profil créé par une version plus récente de l\'application');
+        'Profil créé par une version plus récente de l\'application',
+      );
     }
     final space = j['space'] as Map<String, dynamic>;
     return ColorProfile(
@@ -333,7 +388,7 @@ class ColorProfile {
       spaceToXyz: _mat(space['toXyzD50']),
       toneCurves: [
         for (final c in j['toneCurves'] as List)
-          MonotoneCurve.fromJson(c as Map<String, dynamic>)
+          MonotoneCurve.fromJson(c as Map<String, dynamic>),
       ],
       matrix: _mat(j['matrix']),
       local: j['local'] == null
@@ -359,11 +414,14 @@ class ColorProfile {
 /// 3. A smooth local correction (Gaussian RBF) that brings each patch onto
 ///    its reference and fades out away from the chart's colours, so colours
 ///    far from any patch keep the global correction only.
-ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
-    {String? sourceName,
-    String sourceKind = 'jpeg',
-    bool localCorrection = true,
-    int globalTerms = 6}) {
+ColorProfile fitProfile(
+  PatchSamples samples,
+  ColorSpace space, {
+  String? sourceName,
+  String sourceKind = 'jpeg',
+  bool localCorrection = true,
+  int globalTerms = 6,
+}) {
   final patches = ChartSpec.patches;
   final measured = [for (final s in samples.rgb) space.encodedToLinear(s)];
   final target = [for (final p in patches) space.labToLinear(p.lab)];
@@ -374,13 +432,18 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
     final pts = <(double, double)>[(0, 0)];
     for (final p in patches.where((p) => p.isNeutral)) {
       if (samples.clipped[p.id - 1]) continue;
-      pts.add((_q(measured[p.id - 1][c]), _q(math.max(0, target[p.id - 1][c]))));
+      pts.add((
+        _q(measured[p.id - 1][c]),
+        _q(math.max(0, target[p.id - 1][c])),
+      ));
     }
     pts.sort((a, b) => a.$1.compareTo(b.$1));
     // Keep a strictly increasing sequence (drops noisy / clipped greys).
     final xs = <double>[], ys = <double>[];
     for (final (x, y) in pts) {
-      if (xs.isNotEmpty && (x <= xs.last + 1e-4 || y <= ys.last + 1e-4)) continue;
+      if (xs.isNotEmpty && (x <= xs.last + 1e-4 || y <= ys.last + 1e-4)) {
+        continue;
+      }
       xs.add(x);
       ys.add(y);
     }
@@ -399,15 +462,15 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
     curves.add(MonotoneCurve(xs, ys));
   }
   Vec3 tone(Vec3 l) => [
-        _qi(curves[0].eval(_q(l[0]))),
-        _qi(curves[1].eval(_q(l[1]))),
-        _qi(curves[2].eval(_q(l[2]))),
-      ];
+    _qi(curves[0].eval(_q(l[0]))),
+    _qi(curves[1].eval(_q(l[1]))),
+    _qi(curves[2].eval(_q(l[2]))),
+  ];
   final toned = [for (final m in measured) tone(m)];
 
   final usable = [
     for (var i = 0; i < patches.length; i++)
-      if (!samples.clipped[i]) i
+      if (!samples.clipped[i]) i,
   ];
 
   Mat3 fitMatrix(List<int> idx) {
@@ -432,8 +495,14 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
   // global correction, which stops the local correction from leaking to
   // extreme colours.
   const anchors = <Vec3>[
-    [0, 0, 0], [1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1],
-    [1, 1, 0], [1, 0, 1], [0, 1, 1],
+    [0, 0, 0],
+    [1, 1, 1],
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 1, 0],
+    [1, 0, 1],
+    [0, 1, 1],
   ];
 
   RbfField? fitLocal(Mat3 m, List<int> idx, double sigma) {
@@ -446,7 +515,9 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
       res.add([t[0] - c[0], t[1] - c[1], t[2] - c[2]]);
     }
     for (final a in anchors) {
-      if (centers.any((c) => RbfField._d2(c, a) < sigma * sigma * 0.5)) continue;
+      if (centers.any((c) => RbfField._d2(c, a) < sigma * sigma * 0.5)) {
+        continue;
+      }
       centers.add(a);
       res.add([0, 0, 0]);
     }
@@ -497,16 +568,18 @@ ColorProfile fitProfile(PatchSamples samples, ColorSpace space,
     final mLab = space.linearToLab(measured[i]);
     final cLab = space.linearToLab(apply(matrix, local, toned[i]));
     final k = chromaticOrder.indexOf(i);
-    report.add(PatchReport(
-      p,
-      mLab,
-      cLab,
-      p.lab,
-      deltaE2000(mLab, p.lab),
-      deltaE2000(cLab, p.lab),
-      (bestSigma != null && k >= 0) ? looBySigma[bestSigma]![k] : null,
-      samples.clipped[i],
-    ));
+    report.add(
+      PatchReport(
+        p,
+        mLab,
+        cLab,
+        p.lab,
+        deltaE2000(mLab, p.lab),
+        deltaE2000(cLab, p.lab),
+        (bestSigma != null && k >= 0) ? looBySigma[bestSigma]![k] : null,
+        samples.clipped[i],
+      ),
+    );
   }
 
   return ColorProfile(
@@ -527,8 +600,10 @@ double _lum(ColorSpace s, Vec3 l) =>
 /// Picks, among detection candidates, the placement whose colours match the
 /// chart best after a quick fit. Returns null if none is convincing.
 (ChartLocation, PatchSamples)? chooseBestPlacement(
-    List<ChartLocation> candidates, PatchSamples Function(ChartLocation) sample,
-    ColorSpace space) {
+  List<ChartLocation> candidates,
+  PatchSamples Function(ChartLocation) sample,
+  ColorSpace space,
+) {
   (ChartLocation, PatchSamples)? best;
   var bestScore = double.infinity;
   for (final c in candidates) {
@@ -559,9 +634,11 @@ double _placementScore(PatchSamples s, ColorSpace space) {
   }
   var e = 0.0;
   for (var i = 0; i < m.length; i++) {
-    e += deltaE2000(space.linearToLab(mulMatVec(mat, m[i])), ChartSpec.patches[i].lab);
+    e += deltaE2000(
+      space.linearToLab(mulMatVec(mat, m[i])),
+      ChartSpec.patches[i].lab,
+    );
   }
   final noise = s.noise.reduce((a, b) => a + b) / s.noise.length;
   return e / m.length + noise * 100;
 }
-

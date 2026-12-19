@@ -26,9 +26,11 @@ class ReportSheet extends StatelessWidget {
           if (r.isEmpty && summary == null)
             const Text('Ce profil a été chargé sans rapport de mesure.'),
           if (r.isEmpty && summary != null)
-            Text('Profil chargé. ΔE2000 moyen avant ${summary['dE2000MeanBefore']}, '
-                'après ${summary['dE2000MeanAfter']}'
-                '${summary['dE2000MeanLeaveOneOut'] != null ? ', validation croisée ${summary['dE2000MeanLeaveOneOut']}' : ''}.'),
+            Text(
+              'Profil chargé. ΔE2000 moyen avant ${summary['dE2000MeanBefore']}, '
+              'après ${summary['dE2000MeanAfter']}'
+              '${summary['dE2000MeanLeaveOneOut'] != null ? ', validation croisée ${summary['dE2000MeanLeaveOneOut']}' : ''}.',
+            ),
           if (r.isNotEmpty) ...[
             Text(
               'ΔE2000 moyen sur les 28 patchs : '
@@ -46,52 +48,70 @@ class ReportSheet extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 4),
-            Text('Sous 1, la différence est invisible ; sous 2-3, à peine '
-                'perceptible côte à côte.',
-                style: theme.textTheme.bodySmall),
+            Text(
+              'Sous 1, la différence est invisible ; sous 2-3, à peine '
+              'perceptible côte à côte.',
+              style: theme.textTheme.bodySmall,
+            ),
             const SizedBox(height: 12),
-            Row(children: [
-              const SizedBox(width: 28),
-              for (final t in const ['Avant', 'Après', 'Réf.'])
-                SizedBox(
+            Row(
+              children: [
+                const SizedBox(width: 28),
+                for (final t in const ['Avant', 'Après', 'Réf.'])
+                  SizedBox(
                     width: 44,
-                    child: Text(t,
-                        style: theme.textTheme.labelSmall,
-                        textAlign: TextAlign.center)),
-              const SizedBox(width: 8),
-              const Expanded(child: SizedBox()),
-              SizedBox(
-                  width: 120,
-                  child: Text('ΔE avant → après',
+                    child: Text(
+                      t,
                       style: theme.textTheme.labelSmall,
-                      textAlign: TextAlign.right)),
-            ]),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                const SizedBox(width: 8),
+                const Expanded(child: SizedBox()),
+                SizedBox(
+                  width: 120,
+                  child: Text(
+                    'ΔE avant → après',
+                    style: theme.textTheme.labelSmall,
+                    textAlign: TextAlign.right,
+                  ),
+                ),
+              ],
+            ),
             for (final p in r)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(children: [
-                  SizedBox(
+                child: Row(
+                  children: [
+                    SizedBox(
                       width: 28,
-                      child: Text('${p.patch.id}',
-                          style: theme.textTheme.bodySmall)),
-                  _swatch(p.measuredLab),
-                  _swatch(p.correctedLab),
-                  _swatch(p.referenceLab),
-                  const SizedBox(width: 8),
-                  Expanded(
                       child: Text(
-                          p.patch.name + (p.clipped ? ' (écrêté)' : ''),
-                          overflow: TextOverflow.ellipsis)),
-                  SizedBox(
-                    width: 120,
-                    child: Text(
-                      '${p.deBefore.toStringAsFixed(1)} → ${p.deAfter.toStringAsFixed(2)}',
-                      textAlign: TextAlign.right,
-                      style: theme.textTheme.bodyMedium
-                          ?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                        '${p.patch.id}',
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ),
-                  ),
-                ]),
+                    _swatch(p.measuredLab),
+                    _swatch(p.correctedLab),
+                    _swatch(p.referenceLab),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        p.patch.name + (p.clipped ? ' (écrêté)' : ''),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    SizedBox(
+                      width: 120,
+                      child: Text(
+                        '${p.deBefore.toStringAsFixed(1)} → ${p.deAfter.toStringAsFixed(2)}',
+                        textAlign: TextAlign.right,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
           ],
         ],
@@ -109,6 +129,148 @@ class ReportSheet extends StatelessWidget {
         color: Color.fromARGB(255, c[0], c[1], c[2]),
         borderRadius: BorderRadius.circular(3),
         border: Border.all(color: Colors.white24),
+      ),
+    );
+  }
+}
+
+/// The same report laid out like the chart itself (7 × 4), sized to fit a
+/// computer screen without scrolling.
+class ReportDialog extends StatelessWidget {
+  final ColorProfile profile;
+  const ReportDialog({super.key, required this.profile});
+
+  static String _n(double v, int d) =>
+      v.toStringAsFixed(d).replaceAll('.', ',');
+
+  Widget _swatch(List<double> lab) {
+    final c = labToSrgb8(lab);
+    return Expanded(
+      child: Container(
+        height: 34,
+        decoration: BoxDecoration(
+          color: Color.fromARGB(255, c[0], c[1], c[2]),
+          border: Border.all(color: Colors.white24, width: 0.5),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final r = profile.report;
+    final loo = profile.meanDeLeaveOneOut;
+    final byId = {for (final p in r) p.patch.id: p};
+    final tab = theme.textTheme.bodySmall?.copyWith(
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return Dialog(
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1200),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Précision du profil',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Fermer',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              if (r.isEmpty)
+                const Text('Ce profil a été chargé sans rapport de mesure.')
+              else ...[
+                Wrap(
+                  spacing: 24,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      'ΔE2000 moyen : ${_n(profile.meanDeBefore, 1)} avant, '
+                      '${_n(profile.meanDeAfter, 2)} après '
+                      '(max ${_n(profile.maxDeAfter, 2)})',
+                    ),
+                    if (loo != null) Text('Validation croisée : ${_n(loo, 1)}'),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Validation croisée : erreur sur un patch retiré du calcul, '
+                  'estimation prudente pour les couleurs entre les patchs. '
+                  'Sous 1, la différence est invisible ; sous 2-3, à peine '
+                  'perceptible côte à côte. Chaque case : avant, après, '
+                  'référence.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                for (var row = 0; row < 4; row++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      children: [
+                        for (var col = 0; col < 7; col++)
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                              ),
+                              child: Builder(
+                                builder: (_) {
+                                  final p = byId[row * 7 + col + 1];
+                                  if (p == null) return const SizedBox();
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(4),
+                                        child: Row(
+                                          children: [
+                                            _swatch(p.measuredLab),
+                                            _swatch(p.correctedLab),
+                                            _swatch(p.referenceLab),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${p.patch.id}. ${p.patch.name}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                      Text(
+                                        '${_n(p.deBefore, 1)} → ${_n(p.deAfter, 2)}'
+                                        '${p.clipped ? ' · écrêté' : ''}',
+                                        style: tab,
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

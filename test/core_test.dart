@@ -128,19 +128,26 @@ void main() {
   });
 
   test('Correction partielle : 0 % = original, 100 % = corrigé', () {
-    const o = [50.0, 20.0, -10.0], c = [60.0, 30.0, 5.0];
-    final none = const CorrectionMix(lightness: 0, hue: 0, saturation: 0).blend(o, c);
-    for (var i = 0; i < 3; i++) {
-      expect(none[i], closeTo(o[i], 1e-9));
+    // A dark, bluish original and a brighter, warmer corrected colour.
+    const o = [0.10, 0.09, 0.12], c = [0.30, 0.28, 0.20];
+    void same(List<double> a, List<double> b) {
+      for (var i = 0; i < 3; i++) {
+        expect(a[i], closeTo(b[i], 1e-9));
+      }
     }
-    final all = CorrectionMix.full.blend(o, c);
-    for (var i = 0; i < 3; i++) {
-      expect(all[i], closeTo(c[i], 1e-9));
-    }
-    final lOnly = const CorrectionMix(hue: 0, saturation: 0).blend(o, c);
-    expect(lOnly[0], closeTo(60, 1e-9));
-    expect(lOnly[1], closeTo(20, 1e-9));
-    expect(lOnly[2], closeTo(-10, 1e-9));
+
+    same(const CorrectionMix(lightness: 0, hue: 0, saturation: 0)
+        .blendXyz(o, c), o);
+    same(CorrectionMix.full.blendXyz(o, c), c);
+    // Luminosité seule: the original's chromaticity, the corrected
+    // luminance, as if the exposure had been changed.
+    final k = c[1] / o[1];
+    same(const CorrectionMix(hue: 0, saturation: 0).blendXyz(o, c),
+        [o[0] * k, o[1] * k, o[2] * k]);
+    // Couleurs seules: the corrected chromaticity at the original luminance.
+    final j = o[1] / c[1];
+    same(const CorrectionMix(lightness: 0).blendXyz(o, c),
+        [c[0] * j, c[1] * j, c[2] * j]);
   });
 
   test('Profil ICC généré relu à l\'identique', () {

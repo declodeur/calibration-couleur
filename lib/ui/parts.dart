@@ -6,7 +6,7 @@ import 'report_sheet.dart';
 
 const _months = [
   'janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', //
-  'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'
+  'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.',
 ];
 
 String frenchDate(DateTime d) {
@@ -15,7 +15,8 @@ String frenchDate(DateTime d) {
   return '${d.day} ${_months[d.month - 1]}, $hh:$mm';
 }
 
-String profileTitle(ColorProfile p) => 'Mire du ${frenchDate(p.created.toLocal())}';
+String profileTitle(ColorProfile p) =>
+    'Mire du ${frenchDate(p.created.toLocal())}';
 
 String deText(double v, {int digits = 1}) =>
     v.toStringAsFixed(digits).replaceAll('.', ',');
@@ -29,6 +30,13 @@ String profileDetail(ColorProfile p) {
 }
 
 void showReport(BuildContext context, ColorProfile p) {
+  if (MediaQuery.sizeOf(context).width >= 900) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => ReportDialog(profile: p),
+    );
+    return;
+  }
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -50,18 +58,24 @@ class ChartSwatch extends StatelessWidget {
         width: width,
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-            color: const Color(0xFFECEBE7),
-            borderRadius: BorderRadius.circular(4)),
-        child: Wrap(children: [
-          for (final p in ChartSpec.patches)
-            Builder(builder: (_) {
-              final c = labToSrgb8(p.lab);
-              return Container(
-                  width: cell,
-                  height: cell,
-                  color: Color.fromARGB(255, c[0], c[1], c[2]));
-            }),
-        ]),
+          color: const Color(0xFFECEBE7),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Wrap(
+          children: [
+            for (final p in ChartSpec.patches)
+              Builder(
+                builder: (_) {
+                  final c = labToSrgb8(p.lab);
+                  return Container(
+                    width: cell,
+                    height: cell,
+                    color: Color.fromARGB(255, c[0], c[1], c[2]),
+                  );
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -76,13 +90,17 @@ class KindBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
-          color: scheme.secondaryContainer,
-          borderRadius: BorderRadius.circular(8)),
-      child: Text(raw ? 'RAW' : 'JPEG',
-          style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: scheme.onSecondaryContainer)),
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        raw ? 'RAW' : 'JPEG',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: scheme.onSecondaryContainer,
+        ),
+      ),
     );
   }
 }
@@ -102,35 +120,49 @@ class ChartStatus extends StatelessWidget {
     switch (state.chartState) {
       case ChartState.searching:
         icon = const SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2));
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        );
         text = 'Recherche de la mire…';
       case ChartState.found when cp != null:
-        icon = const Icon(Icons.check_circle, color: Color(0xFF7EE2A8), size: 20);
-        text = 'Mire détectée · ΔE ${deText(cp.meanDeBefore)} → '
+        icon = const Icon(
+          Icons.check_circle,
+          color: Color(0xFF7EE2A8),
+          size: 20,
+        );
+        text =
+            'Mire détectée · ΔE ${deText(cp.meanDeBefore)} → '
             '${deText(cp.meanDeAfter)}';
         action = TextButton(
-            onPressed: () => showReport(context, cp),
-            child: const Text('Rapport'));
+          onPressed: () => showReport(context, cp),
+          child: const Text('Rapport'),
+        );
       case ChartState.missing:
-        icon = Icon(Icons.search_off, color: theme.colorScheme.outline, size: 20);
+        icon = Icon(
+          Icons.search_off,
+          color: theme.colorScheme.outline,
+          size: 20,
+        );
         text = 'Pas de mire trouvée';
         action = TextButton(
-            onPressed: state.idle ? state.startManual : null,
-            child: const Text('Placer les coins'));
+          onPressed: state.idle ? state.startManual : null,
+          child: const Text('Placer les coins'),
+        );
       default:
         icon = const SizedBox(width: 20);
         text = '';
     }
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 44),
-      child: Row(children: [
-        icon,
-        const SizedBox(width: 10),
-        Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
-        ?action,
-      ]),
+      child: Row(
+        children: [
+          icon,
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+          ?action,
+        ],
+      ),
     );
   }
 }
@@ -153,8 +185,8 @@ class SourceChoice extends StatelessWidget {
     final profileSub = active == null
         ? 'aucun'
         : state.kindMismatch(active)
-            ? 'mesuré sur un ${active.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
-            : frenchDate(active.created.toLocal());
+        ? 'mesuré sur un ${active.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
+        : frenchDate(active.created.toLocal());
     final cards = [
       _SourceCard(
         title: 'La mire',
@@ -175,16 +207,14 @@ class SourceChoice extends StatelessWidget {
     return Semantics(
       label: 'Corriger avec',
       child: vertical
-          ? Column(children: [
-              cards[0],
-              const SizedBox(height: 8),
-              cards[1],
-            ])
-          : Row(children: [
-              Expanded(child: cards[0]),
-              const SizedBox(width: 8),
-              Expanded(child: cards[1]),
-            ]),
+          ? Column(children: [cards[0], const SizedBox(height: 8), cards[1]])
+          : Row(
+              children: [
+                Expanded(child: cards[0]),
+                const SizedBox(width: 8),
+                Expanded(child: cards[1]),
+              ],
+            ),
     );
   }
 }
@@ -205,19 +235,24 @@ class _SourceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = enabled ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.4);
+    final fg = enabled
+        ? scheme.onSurface
+        : scheme.onSurface.withValues(alpha: 0.4);
     return Semantics(
       inMutuallyExclusiveGroup: true,
       checked: selected,
       button: true,
       enabled: enabled,
       child: Material(
-        color: selected ? scheme.primaryContainer.withValues(alpha: 0.35) : scheme.surfaceContainerHigh,
+        color: selected
+            ? scheme.primaryContainer.withValues(alpha: 0.35)
+            : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
           side: BorderSide(
-              color: selected ? scheme.primary : scheme.outlineVariant,
-              width: selected ? 2 : 1),
+            color: selected ? scheme.primary : scheme.outlineVariant,
+            width: selected ? 2 : 1,
+          ),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
@@ -226,36 +261,45 @@ class _SourceCard extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: 56),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(children: [
-                Icon(
+              child: Row(
+                children: [
+                  Icon(
                     selected
                         ? Icons.radio_button_checked
                         : Icons.radio_button_unchecked,
                     size: 20,
-                    color: selected ? scheme.primary : fg),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(title,
+                    color: selected ? scheme.primary : fg,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
                           style: TextStyle(
-                              color: fg,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15)),
-                      Text(subtitle,
+                            color: fg,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 15,
+                          ),
+                        ),
+                        Text(
+                          subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              fontSize: 13,
-                              color: warn
-                                  ? const Color(0xFFFFB86B)
-                                  : scheme.onSurfaceVariant)),
-                    ],
+                            fontSize: 13,
+                            color: warn
+                                ? const Color(0xFFFFB86B)
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ]),
+                ],
+              ),
             ),
           ),
         ),
@@ -269,11 +313,12 @@ class MixControls extends StatefulWidget {
   final CorrectionMix mix;
   final ValueChanged<CorrectionMix> onChanged;
   final bool compact;
-  const MixControls(
-      {super.key,
-      required this.mix,
-      required this.onChanged,
-      this.compact = false});
+  const MixControls({
+    super.key,
+    required this.mix,
+    required this.onChanged,
+    this.compact = false,
+  });
 
   @override
   State<MixControls> createState() => _MixControlsState();
@@ -295,45 +340,59 @@ class _MixControlsState extends State<MixControls> {
   ];
 
   bool _same(CorrectionMix a, CorrectionMix b) =>
-      a.lightness == b.lightness && a.hue == b.hue && a.saturation == b.saturation;
+      a.lightness == b.lightness &&
+      a.hue == b.hue &&
+      a.saturation == b.saturation;
 
   void _commit(CorrectionMix m) {
     setState(() => _mix = m);
     widget.onChanged(m);
   }
 
-  Widget _slider(String label, String help, double value,
-      CorrectionMix Function(double) make) {
+  Widget _slider(
+    String label,
+    String help,
+    double value,
+    CorrectionMix Function(double) make,
+  ) {
     final theme = Theme.of(context);
     final pct = '${(value * 100).round()} %';
     if (widget.compact) {
-      return Row(children: [
-        SizedBox(width: 88, child: Text(label)),
-        Expanded(
-          child: Slider(
-            value: value,
-            divisions: 20,
-            semanticFormatterCallback: (_) => pct,
-            onChanged: (v) => setState(() => _mix = make(v)),
-            onChangeEnd: (v) => _commit(make(v)),
+      return Row(
+        children: [
+          SizedBox(width: 88, child: Text(label)),
+          Expanded(
+            child: Slider(
+              value: value,
+              divisions: 20,
+              semanticFormatterCallback: (_) => pct,
+              onChanged: (v) => setState(() => _mix = make(v)),
+              onChangeEnd: (v) => _commit(make(v)),
+            ),
           ),
-        ),
-        SizedBox(
+          SizedBox(
             width: 48,
-            child: Text(pct,
-                textAlign: TextAlign.right,
-                softWrap: false,
-                style: const TextStyle(
-                    fontFeatures: [FontFeature.tabularFigures()]))),
-      ]);
+            child: Text(
+              pct,
+              textAlign: TextAlign.right,
+              softWrap: false,
+              style: const TextStyle(
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(children: [
-          Expanded(child: Text(label, style: theme.textTheme.titleSmall)),
-          Text(pct),
-        ]),
+        Row(
+          children: [
+            Expanded(child: Text(label, style: theme.textTheme.titleSmall)),
+            Text(pct),
+          ],
+        ),
         Text(help, style: theme.textTheme.bodySmall),
         Slider(
           value: value,
@@ -349,7 +408,10 @@ class _MixControlsState extends State<MixControls> {
   @override
   Widget build(BuildContext context) {
     final m = _mix;
-    final preset = [for (var i = 0; i < 3; i++) if (_same(m, _presets[i])) i];
+    final preset = [
+      for (var i = 0; i < 3; i++)
+        if (_same(m, _presets[i])) i,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -364,7 +426,9 @@ class _MixControlsState extends State<MixControls> {
           emptySelectionAllowed: true,
           showSelectedIcon: false,
           style: const ButtonStyle(
-            padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 4)),
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 4),
+            ),
             textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 13)),
           ),
           onSelectionChanged: (s) {
@@ -372,12 +436,30 @@ class _MixControlsState extends State<MixControls> {
           },
         ),
         SizedBox(height: widget.compact ? 4 : 12),
-        _slider('Luminosité', 'Exposition et contraste', m.lightness,
-            (v) => CorrectionMix(lightness: v, hue: m.hue, saturation: m.saturation)),
-        _slider('Teinte', 'Balance des blancs et justesse des teintes', m.hue,
-            (v) => CorrectionMix(lightness: m.lightness, hue: v, saturation: m.saturation)),
-        _slider('Saturation', 'Intensité des couleurs', m.saturation,
-            (v) => CorrectionMix(lightness: m.lightness, hue: m.hue, saturation: v)),
+        _slider(
+          'Luminosité',
+          'Exposition et contraste',
+          m.lightness,
+          (v) =>
+              CorrectionMix(lightness: v, hue: m.hue, saturation: m.saturation),
+        ),
+        _slider(
+          'Teinte',
+          'Balance des blancs et justesse des teintes',
+          m.hue,
+          (v) => CorrectionMix(
+            lightness: m.lightness,
+            hue: v,
+            saturation: m.saturation,
+          ),
+        ),
+        _slider(
+          'Saturation',
+          'Intensité des couleurs',
+          m.saturation,
+          (v) =>
+              CorrectionMix(lightness: m.lightness, hue: m.hue, saturation: v),
+        ),
       ],
     );
   }

@@ -17,7 +17,6 @@ class DesktopScreen extends StatefulWidget {
 }
 
 class _DesktopScreenState extends State<DesktopScreen> {
-  CompareMode _mode = CompareMode.split;
   RawOutput _format = RawOutput.tiff16AdobeRgb;
 
   AppState get s => widget.state;
@@ -33,6 +32,12 @@ class _DesktopScreenState extends State<DesktopScreen> {
         },
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
           if (_canSave) s.savePhoto(_format);
+        },
+        const SingleActivator(LogicalKeyboardKey.space): () {
+          if (s.manual == null && s.shownCorrected != null) s.toggleAfter();
+        },
+        const SingleActivator(LogicalKeyboardKey.keyG): () {
+          if (s.chart != null) s.toggleGrid();
         },
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (s.manual != null) s.cancelManual();
@@ -99,19 +104,30 @@ class _DesktopScreenState extends State<DesktopScreen> {
           else
             const Spacer(),
           if (ph != null && s.shownCorrected != null && s.manual == null)
-            SegmentedButton<CompareMode>(
-              segments: const [
-                ButtonSegment(value: CompareMode.before, label: Text('Avant')),
-                ButtonSegment(
-                  value: CompareMode.split,
-                  label: Text('Comparer'),
-                ),
-                ButtonSegment(value: CompareMode.after, label: Text('Après')),
-              ],
-              selected: {_mode},
-              showSelectedIcon: false,
-              onSelectionChanged: (v) => setState(() => _mode = v.first),
+            Tooltip(
+              message: 'Clic sur la photo ou Espace pour basculer',
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Avant')),
+                  ButtonSegment(value: true, label: Text('Après')),
+                ],
+                selected: {s.showAfter},
+                showSelectedIcon: false,
+                onSelectionChanged: (v) => s.setShowAfter(v.first),
+              ),
             ),
+          if (ph != null && s.chart != null) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: s.showGrid
+                  ? 'Masquer les carrés de la mire (G)'
+                  : 'Afficher les carrés de la mire (G)',
+              isSelected: s.showGrid,
+              icon: const Icon(Icons.grid_off),
+              selectedIcon: const Icon(Icons.grid_on),
+              onPressed: s.toggleGrid,
+            ),
+          ],
           const SizedBox(width: 8),
           PopupMenuButton<String>(
             tooltip: 'Options',
@@ -183,12 +199,14 @@ class _DesktopScreenState extends State<DesktopScreen> {
             child: CompareView(
               before: s.shownOriginal!,
               after: s.shownCorrected,
-              mode: _mode,
+              showAfter: s.showAfter,
+              onToggle: s.toggleAfter,
+              controller: s.viewer,
               fullWidth: ph.image.width,
               fullHeight: ph.image.height,
-              chart: placing ? null : s.chart,
+              chart: placing || !s.showGrid ? null : s.chart,
               manualPoints: s.manual,
-              onTap: placing ? s.tapManual : null,
+              onPlace: s.tapManual,
             ),
           ),
         ),
