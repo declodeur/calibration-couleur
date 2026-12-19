@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/engine.dart';
 import 'jobs.dart';
+import 'mix_sheet.dart';
 import 'photo_view.dart';
 import 'report_sheet.dart';
 
@@ -192,14 +193,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _useMeasurement(ChartMeasurement m) async {
+    // Keep the dosage chosen earlier.
+    final profile = m.profile.withMix(_profile?.mix ?? CorrectionMix.full);
     setState(() {
       _chart = m.location;
-      _profile = m.profile;
+      _profile = profile;
       _origin = ProfileOrigin.measured;
       _profileLabel = _photo?.name;
       _showCorrected = true;
     });
-    unawaited(_rememberProfile(m.profile));
+    unawaited(_rememberProfile(profile));
     await _run('Correction de l\'aperçu…', _refreshCorrected);
     if (mounted) _showReport();
   }
@@ -289,6 +292,30 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  void _showMix() {
+    final p = _profile;
+    if (p == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => MixSheet(
+        initial: p.mix,
+        onChanged: (m) {
+          final current = _profile;
+          if (current == null) return;
+          final updated = current.withMix(m);
+          setState(() {
+            _profile = updated;
+            _showCorrected = true;
+          });
+          unawaited(_rememberProfile(updated));
+          unawaited(_refreshCorrected());
+        },
+      ),
+    );
+  }
+
   void _clearProfile() {
     setState(() {
       _profile = null;
@@ -318,6 +345,8 @@ class _HomePageState extends State<HomePage> {
           idle && hasPhoto ? _measureAuto : null),
       _ActionButton(Icons.ads_click, 'Placer les coins',
           idle && hasPhoto ? () => setState(() => _manual = []) : null),
+      _ActionButton(Icons.tune, 'Doser la correction',
+          idle && hasProfile ? _showMix : null),
       _ActionButton(Icons.file_open_outlined, 'Charger un profil',
           idle ? _loadProfile : null),
       _ActionButton(Icons.save_alt, 'Enregistrer le profil',
@@ -414,7 +443,11 @@ class _HomePageState extends State<HomePage> {
       final de = p.report.isNotEmpty
           ? ' · ΔE moyen ${p.meanDeBefore.toStringAsFixed(1)} → ${p.meanDeAfter.toStringAsFixed(2)}'
           : '';
-      profileText = 'Profil $from$de';
+      final mix = p.mix.isFull
+          ? ''
+          : ' · dosage L ${(p.mix.lightness * 100).round()} %, '
+              'T ${(p.mix.hue * 100).round()} %, S ${(p.mix.saturation * 100).round()} %';
+      profileText = 'Profil $from$de$mix';
     }
     return Material(
       color: theme.colorScheme.surfaceContainerHigh,

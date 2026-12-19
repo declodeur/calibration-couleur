@@ -143,6 +143,43 @@ Vec3 applyGlobal(List<List<double>> m, Vec3 x) {
   ];
 }
 
+/// Partial correction: share (0..1) of the lightness, hue and saturation
+/// changes to keep, blended in CIE LCh.
+class CorrectionMix {
+  final double lightness, hue, saturation;
+  const CorrectionMix(
+      {this.lightness = 1, this.hue = 1, this.saturation = 1});
+  static const full = CorrectionMix();
+
+  bool get isFull => lightness == 1 && hue == 1 && saturation == 1;
+
+  /// Blends original Lab [o] towards corrected Lab [c].
+  Vec3 blend(Vec3 o, Vec3 c) {
+    final l = o[0] + lightness * (c[0] - o[0]);
+    final co = math.sqrt(o[1] * o[1] + o[2] * o[2]);
+    final cc = math.sqrt(c[1] * c[1] + c[2] * c[2]);
+    final ch = co + saturation * (cc - co);
+    final hc = math.atan2(c[2], c[1]);
+    final ho = math.atan2(o[2], o[1]);
+    var d = ho - hc;
+    if (d > math.pi) d -= 2 * math.pi;
+    if (d < -math.pi) d += 2 * math.pi;
+    // The original hue means nothing for near-greys: fade its weight out
+    // below a chroma of 4, so greys follow the corrected hue smoothly.
+    final t = (co / 4).clamp(0.0, 1.0);
+    final h = hc + t * (1 - hue) * d;
+    return [l, ch * math.cos(h), ch * math.sin(h)];
+  }
+
+  Map<String, dynamic> toJson() =>
+      {'lightness': lightness, 'hue': hue, 'saturation': saturation};
+  factory CorrectionMix.fromJson(Map<String, dynamic> j) => CorrectionMix(
+        lightness: (j['lightness'] as num?)?.toDouble() ?? 1,
+        hue: (j['hue'] as num?)?.toDouble() ?? 1,
+        saturation: (j['saturation'] as num?)?.toDouble() ?? 1,
+      );
+}
+
 /// Per-patch accuracy figures (CIEDE2000).
 class PatchReport {
   final ChartPatch patch;
@@ -188,6 +225,9 @@ class ColorProfile {
   /// Accuracy summary read back from a saved profile.
   final Map<String, dynamic>? storedSummary;
 
+  /// How much of the correction to apply (lightness, hue, saturation).
+  final CorrectionMix mix;
+
   ColorProfile({
     required this.spaceName,
     required this.spaceToXyz,
@@ -197,10 +237,35 @@ class ColorProfile {
     required this.report,
     this.sourceName,
     this.storedSummary,
+    this.mix = CorrectionMix.full,
     DateTime? created,
   }) : created = created ?? DateTime.now();
 
   /// Corrects one linear RGB triplet (profile space).
+  ColorProfile withMix(CorrectionMix m) => ColorProfile(
+        spaceName: spaceName,
+        spaceToXyz: spaceToXyz,
+        toneCurves: toneCurves,
+        matrix: matrix,
+        local: local,
+        report: report,
+        sourceName: sourceName,
+        storedSummary: storedSummary,
+        mix: m,
+        created: created,
+      );
+
+  /// Corrects one linear RGB triplet (profile space), with [mix] applied.
+  /// [toXyz] / [fromXyz] convert profile linear RGB to and from XYZ D50.
+  Vec3 correctLinearMixed(Vec3 l, Mat3 toXyz, Mat3 fromXyz) {
+    final full = correctLinear(l);
+    if (mix.isFull) return full;
+    final o = xyzToLab(mulMatVec(toXyz, l));
+    final c = xyzToLab(mulMatVec(toXyz, full));
+    return mulMatVec(fromXyz, labToXyz(mix.blend(o, c)));
+  }
+
+  /// Full correction of one linear RGB triplet (profile space).
   Vec3 correctLinear(Vec3 l) {
     final t = [
       _qi(toneCurves[0].eval(_q(l[0]))),
@@ -234,6 +299,7 @@ class ColorProfile {
         'space': {'name': spaceName, 'toXyzD50': spaceToXyz},
         'toneCurves': [for (final c in toneCurves) c.toJson()],
         'matrix': matrix,
+        'mix': mix.toJson(),
         if (local != null) 'local': local!.toJson(),
         if (report.isNotEmpty) 'summary': {
           'dE2000MeanBefore': PatchReport._r1(meanDeBefore),
@@ -269,6 +335,9 @@ class ColorProfile {
       report: const [],
       sourceName: j['source'] as String?,
       storedSummary: j['summary'] as Map<String, dynamic>?,
+      mix: j['mix'] == null
+          ? CorrectionMix.full
+          : CorrectionMix.fromJson(j['mix'] as Map<String, dynamic>),
       created: DateTime.tryParse(j['created'] as String? ?? ''),
     );
   }

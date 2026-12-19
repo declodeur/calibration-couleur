@@ -17,6 +17,10 @@ correction à d'autres photos.
    IPTC, orientation) et même profil ICC que l'original. Seules les couleurs
    changent.
 
+**Doser la correction** applique la correction en partie : trois curseurs
+(Luminosité, Teinte, Saturation) de 0 à 100 %, mélangés dans l'espace CIE LCh.
+Le dosage est enregistré dans le profil.
+
 **Enregistrer le profil** produit un fichier `.json` réutilisable. Le bouton
 **Rapport** montre la précision patch par patch (ΔE2000).
 

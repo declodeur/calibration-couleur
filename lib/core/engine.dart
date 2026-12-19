@@ -84,6 +84,7 @@ class Lut3d {
     final toProfile = mulMat(invert3(profile.spaceToXyz), imageSpace.toXyz);
     final fromProfile = invert3(toProfile);
     final same = _close(toProfile);
+    final pToXyz = profile.spaceToXyz, pFromXyz = invert3(profile.spaceToXyz);
     // Per-axis linearisation, computed once.
     final lin = [
       for (var c = 0; c < 3; c++)
@@ -95,7 +96,7 @@ class Lut3d {
         for (var r = 0; r < n; r++) {
           Vec3 l = [lin[0][r], lin[1][g], lin[2][b]];
           if (!same) l = mulMatVec(toProfile, l);
-          var out = profile.correctLinear(l);
+          var out = profile.correctLinearMixed(l, pToXyz, pFromXyz);
           if (!same) out = mulMatVec(fromProfile, out);
           for (var c = 0; c < 3; c++) {
             final e = imageSpace.trc[c].toEncoded(out[c].clamp(0.0, 1.0));
