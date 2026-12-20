@@ -339,67 +339,42 @@ class _DesktopScreenState extends State<DesktopScreen> {
               if (ph != null) ...[
                 if (s.busy != null)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
+                    padding: const EdgeInsets.only(bottom: 6),
                     child: Text(s.busy!),
-                  )
-                else
-                  ChartStatus(state: s),
-                const SizedBox(height: 4),
-                SourceChoice(state: s, vertical: true),
-                const SizedBox(height: 10),
-              ] else if (s.activeProfile != null) ...[
-                Row(
-                  children: [
-                    const ChartSwatch(),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Profil actif : ${profileTitle(s.activeProfile!)}',
-                          ),
-                          Text(
-                            profileDetail(s.activeProfile!),
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
+                  ),
+                SourceCards(state: s),
+              ] else
+                SourceCard(
+                  title: s.activeProfile == null
+                      ? 'Aucun profil'
+                      : 'Profil actif',
+                  subtitle: s.activeProfile == null
+                      ? 'Clique pour en charger un'
+                      : profileTitle(s.activeProfile!),
+                  call: s.activeProfile == null,
+                  selected: s.activeProfile != null,
+                  onTap: idle ? () => showProfilePicker(context, s) : null,
+                  tools: [
+                    CardTool(
+                      icon: Icons.folder_open,
+                      label: 'Charger',
+                      accent: s.activeProfile == null,
+                      onPressed: idle
+                          ? () => showProfilePicker(context, s)
+                          : null,
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    'Aucun profil actif : ouvre une photo de la mire, '
-                    'ou charge un profil.',
-                    style: theme.textTheme.bodyMedium,
-                  ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(44),
                 ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (ph != null)
-                    OutlinedButton(
-                      onPressed: idle ? s.startDesignate : null,
-                      child: const Text('Désigner la mire'),
-                    ),
-                  OutlinedButton(
-                    onPressed: idle
-                        ? () => showProfilePicker(context, s)
-                        : null,
-                    child: const Text('Charger un profil…'),
-                  ),
-                  OutlinedButton(
-                    onPressed: idle && (used ?? s.activeProfile) != null
-                        ? s.exportProfile
-                        : null,
-                    child: const Text('Enregistrer le profil…'),
-                  ),
-                ],
+                onPressed: idle && (used ?? s.activeProfile) != null
+                    ? s.exportProfile
+                    : null,
+                icon: const Icon(Icons.save_outlined, size: 20),
+                label: const Text('Exporter le profil…'),
               ),
               _title(context, '3 · DOSAGE'),
               IgnorePointer(

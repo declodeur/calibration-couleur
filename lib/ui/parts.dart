@@ -105,142 +105,210 @@ class KindBadge extends StatelessWidget {
   }
 }
 
-/// What the automatic search found, with the actions that follow from it.
-class ChartStatus extends StatelessWidget {
+/// "Corriger avec": one card for the chart of this photo, one for the
+/// active profile. Each card is selected with a tap, and carries its own
+/// actions (report and adjust the chart, load a profile). A card with
+/// nothing to select (chart not found, no profile) leads to the action that
+/// fills it.
+class SourceCards extends StatelessWidget {
   final AppState state;
-  const ChartStatus({super.key, required this.state});
+  const SourceCards({super.key, required this.state});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final idle = state.idle;
     final cp = state.chartProfile;
-    final Widget icon;
-    final String text;
-    Widget? action;
+    final active = state.activeProfile;
+    final Widget chartCard;
     switch (state.chartState) {
       case ChartState.searching:
-        icon = const SizedBox(
-          width: 18,
-          height: 18,
-          child: CircularProgressIndicator(strokeWidth: 2),
+        chartCard = const SourceCard(
+          title: 'La mire',
+          subtitle: 'Recherche en cours…',
+          selected: false,
+          tools: [
+            Padding(
+              padding: EdgeInsets.all(18),
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          ],
         );
-        text = 'Recherche de la mire…';
       case ChartState.found when cp != null:
-        icon = const Icon(
-          Icons.check_circle,
-          color: Color(0xFF7EE2A8),
-          size: 20,
-        );
-        text =
-            'Mire détectée · ΔE ${deText(cp.meanDeBefore)} → '
-            '${deText(cp.meanDeAfter)}';
-        action = TextButton(
-          onPressed: () => showReport(context, cp),
-          child: const Text('Rapport'),
-        );
-      case ChartState.missing:
-        icon = Icon(
-          Icons.search_off,
-          color: theme.colorScheme.outline,
-          size: 20,
-        );
-        text = 'Pas de mire trouvée';
-        action = TextButton(
-          onPressed: state.idle ? state.startDesignate : null,
-          child: const Text('Désigner la mire'),
+        chartCard = SourceCard(
+          title: 'La mire',
+          subtitle:
+              'Écart ${deText(cp.meanDeBefore)} → ${deText(cp.meanDeAfter)}',
+          selected: state.source == CorrectionSource.chart,
+          onTap: idle ? () => state.setSource(CorrectionSource.chart) : null,
+          tools: [
+            CardTool(
+              icon: Icons.bar_chart,
+              label: 'Rapport',
+              onPressed: () => showReport(context, cp),
+            ),
+            CardTool(
+              icon: Icons.crop_free,
+              label: 'Ajuster',
+              onPressed: idle ? state.startDesignate : null,
+            ),
+          ],
         );
       default:
-        icon = const SizedBox(width: 20);
-        text = '';
+        chartCard = SourceCard(
+          title: 'Mire non trouvée',
+          subtitle: 'Touche pour la désigner',
+          call: true,
+          selected: false,
+          onTap: idle ? state.startDesignate : null,
+          tools: [
+            CardTool(
+              icon: Icons.crop_free,
+              label: 'Désigner',
+              accent: true,
+              onPressed: idle ? state.startDesignate : null,
+            ),
+          ],
+        );
     }
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 44),
-      child: Row(
-        children: [
-          icon,
-          const SizedBox(width: 10),
-          Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
-          ?action,
-        ],
-      ),
-    );
-  }
-}
-
-/// "Corriger avec" : the chart of this photo, or the active profile.
-class SourceChoice extends StatelessWidget {
-  final AppState state;
-  final bool vertical;
-  const SourceChoice({super.key, required this.state, this.vertical = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final chartOk = state.chartProfile != null;
-    final active = state.activeProfile;
-    final chartSub = switch (state.chartState) {
-      ChartState.searching => 'recherche…',
-      ChartState.missing => 'non trouvée',
-      _ => 'de cette photo',
-    };
-    final profileSub = active == null
-        ? 'aucun'
-        : state.kindMismatch(active)
-        ? 'mesuré sur un ${active.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
-        : frenchDate(active.created.toLocal());
-    final cards = [
-      _SourceCard(
-        title: 'La mire',
-        subtitle: chartSub,
-        selected: state.source == CorrectionSource.chart,
-        enabled: chartOk && state.idle,
-        onTap: () => state.setSource(CorrectionSource.chart),
-      ),
-      _SourceCard(
-        title: 'Profil actif',
-        subtitle: profileSub,
-        warn: state.kindMismatch(active),
-        selected: state.source == CorrectionSource.profile,
-        enabled: active != null && state.idle,
-        onTap: () => state.setSource(CorrectionSource.profile),
-      ),
-    ];
+    void pick() => showProfilePicker(context, state);
+    final profileCard = active == null
+        ? SourceCard(
+            title: 'Aucun profil',
+            subtitle: 'Touche pour en charger un',
+            call: true,
+            selected: false,
+            onTap: idle ? pick : null,
+            tools: [
+              CardTool(
+                icon: Icons.folder_open,
+                label: 'Charger',
+                accent: true,
+                onPressed: idle ? pick : null,
+              ),
+            ],
+          )
+        : SourceCard(
+            title: 'Profil actif',
+            subtitle: state.kindMismatch(active)
+                ? 'Mesuré sur un ${active.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
+                : [
+                    if (active.sourceName != null)
+                      AppState.baseName(active.sourceName!),
+                    frenchDate(active.created.toLocal()),
+                  ].join(' · '),
+            warn: state.kindMismatch(active),
+            selected: state.source == CorrectionSource.profile,
+            onTap: idle
+                ? () => state.setSource(CorrectionSource.profile)
+                : null,
+            tools: [
+              CardTool(
+                icon: Icons.folder_open,
+                label: 'Charger',
+                onPressed: idle ? pick : null,
+              ),
+            ],
+          );
     return Semantics(
       label: 'Corriger avec',
-      child: vertical
-          ? Column(children: [cards[0], const SizedBox(height: 8), cards[1]])
-          : Row(
-              children: [
-                Expanded(child: cards[0]),
-                const SizedBox(width: 8),
-                Expanded(child: cards[1]),
-              ],
-            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [chartCard, const SizedBox(height: 8), profileCard],
+      ),
     );
   }
 }
 
-class _SourceCard extends StatelessWidget {
-  final String title, subtitle;
-  final bool selected, enabled, warn;
-  final VoidCallback onTap;
-  const _SourceCard({
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.enabled,
-    required this.onTap,
-    this.warn = false,
+/// A small labelled icon button inside a [SourceCard].
+class CardTool extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final bool accent;
+  const CardTool({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.accent = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = enabled
+    final fg = onPressed == null
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : accent
+        ? scheme.primary
+        : scheme.onSurfaceVariant;
+    return Tooltip(
+      message: label,
+      child: Material(
+        color: accent
+            ? scheme.primaryContainer.withValues(alpha: 0.5)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onPressed,
+          child: SizedBox(
+            width: 68,
+            height: 52,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 22, color: fg),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SourceCard extends StatelessWidget {
+  final String title, subtitle;
+  final bool selected, warn;
+
+  /// The card calls for an action (nothing to select yet).
+  final bool call;
+  final VoidCallback? onTap;
+  final List<Widget> tools;
+  const SourceCard({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    this.onTap,
+    this.tools = const [],
+    this.warn = false,
+    this.call = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = onTap != null;
+    final fg = enabled || selected
         ? scheme.onSurface
-        : scheme.onSurface.withValues(alpha: 0.4);
+        : scheme.onSurface.withValues(alpha: 0.5);
     return Semantics(
-      inMutuallyExclusiveGroup: true,
-      checked: selected,
+      inMutuallyExclusiveGroup: !call,
+      checked: call ? null : selected,
       button: true,
       enabled: enabled,
       child: Material(
@@ -248,29 +316,35 @@ class _SourceCard extends StatelessWidget {
             ? scheme.primaryContainer.withValues(alpha: 0.35)
             : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           side: BorderSide(
             color: selected ? scheme.primary : scheme.outlineVariant,
             width: selected ? 2 : 1,
           ),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 56),
+            constraints: const BoxConstraints(minHeight: 64),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
               child: Row(
                 children: [
                   Icon(
-                    selected
+                    call
+                        ? Icons.add_circle_outline
+                        : selected
                         ? Icons.radio_button_checked
                         : Icons.radio_button_unchecked,
                     size: 20,
-                    color: selected ? scheme.primary : fg,
+                    color: selected
+                        ? scheme.primary
+                        : call
+                        ? scheme.primary
+                        : fg,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -281,7 +355,7 @@ class _SourceCard extends StatelessWidget {
                           style: TextStyle(
                             color: fg,
                             fontWeight: FontWeight.w600,
-                            fontSize: 15,
+                            fontSize: 16,
                           ),
                         ),
                         Text(
@@ -292,12 +366,15 @@ class _SourceCard extends StatelessWidget {
                             fontSize: 13,
                             color: warn
                                 ? const Color(0xFFFFB86B)
+                                : call
+                                ? scheme.primary
                                 : scheme.onSurfaceVariant,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  ...tools,
                 ],
               ),
             ),

@@ -186,6 +186,10 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
     await _loadLibrary();
+    // No remembered profile: start with the latest chart measured.
+    if (activeProfile == null && library.isNotEmpty) {
+      activeProfile = library.first.profile;
+    }
     notifyListeners();
   }
 
@@ -222,8 +226,7 @@ class AppState extends ChangeNotifier {
       final dir = await _libraryDir();
       // One profile per photo: measuring the same photo again replaces it.
       for (final old in library.where(
-        (sp) =>
-            p.sourceName != null && sp.profile.sourceName == p.sourceName,
+        (sp) => p.sourceName != null && sp.profile.sourceName == p.sourceName,
       )) {
         try {
           await File(old.path).delete();

@@ -561,12 +561,9 @@ class PhotoScreen extends StatelessWidget {
       children: [
         if (state.busy != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.only(bottom: 6),
             child: Text(state.busy!, style: theme.textTheme.bodyMedium),
-          )
-        else
-          ChartStatus(state: state),
-        const SizedBox(height: 4),
+          ),
         Text(
           'CORRIGER AVEC',
           style: theme.textTheme.labelMedium?.copyWith(
@@ -575,7 +572,7 @@ class PhotoScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        SourceChoice(state: state),
+        SourceCards(state: state),
         const SizedBox(height: 16),
         Row(
           children: [
@@ -594,10 +591,12 @@ class PhotoScreen extends StatelessWidget {
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  textStyle: const TextStyle(fontSize: 14),
                 ),
-                onPressed: idle ? state.startManual : null,
-                icon: const Icon(Icons.crop_free),
-                label: const Text('Ajuster la mire'),
+                onPressed: idle && used != null ? state.exportProfile : null,
+                icon: const Icon(Icons.save_outlined),
+                label: const Text('Exporter le profil'),
               ),
             ),
           ],
