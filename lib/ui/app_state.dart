@@ -624,6 +624,9 @@ class AppState extends ChangeNotifier {
     _set(() {
       designating = false;
       zone = null;
+      // Back to the whole photo: the zoom chosen to designate the chart no
+      // longer fits once the panel below the photo changes.
+      viewer.value = Matrix4.identity();
     });
     await _useMeasurement(m);
   }
@@ -632,15 +635,19 @@ class AppState extends ChangeNotifier {
     final pts = manual;
     final ph = photo;
     if (pts == null || ph == null || !idle) return;
-    _set(() => pts.add(p));
-    if (pts.length < 4) return;
-    final corners = List<math.Point<double>>.from(pts);
+    // A new list each time, so that the photo repaints the new point.
+    final corners = [...pts, p];
+    _set(() => manual = corners);
+    if (corners.length < 4) return;
     _set(() => manual = null);
     final m = await _run(
       'Mesure de la mire…',
       () => measureManualJob(ph, corners),
     );
-    if (m != null) await _useMeasurement(m);
+    if (m != null) {
+      viewer.value = Matrix4.identity();
+      await _useMeasurement(m);
+    }
   }
 
   void setSource(CorrectionSource s) {

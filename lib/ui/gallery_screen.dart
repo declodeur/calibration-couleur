@@ -42,7 +42,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
         listenable: s,
         builder: (context, child) => Column(
           children: [
-            if (s.busy != null) const LinearProgressIndicator(),
+            SizedBox(
+              height: 3,
+              child: s.busy != null ? const LinearProgressIndicator() : null,
+            ),
             Expanded(child: child!),
           ],
         ),

@@ -46,7 +46,12 @@ class HomeScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
-              if (state.busy != null) const LinearProgressIndicator(),
+              SizedBox(
+                height: 3,
+                child: state.busy != null
+                    ? const LinearProgressIndicator()
+                    : null,
+              ),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
@@ -435,7 +440,12 @@ class PhotoScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
-              if (state.busy != null) const LinearProgressIndicator(),
+              SizedBox(
+                height: 3,
+                child: state.busy != null
+                    ? const LinearProgressIndicator()
+                    : null,
+              ),
               Expanded(
                 child: ColoredBox(
                   color: Colors.black,
@@ -514,7 +524,7 @@ class PhotoScreen extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
                 ),
-                onPressed: idle ? state.startDesignate : null,
+                onPressed: idle ? state.startManual : null,
                 child: const Text('Placer les 4 coins'),
               ),
             ),
