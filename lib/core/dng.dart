@@ -142,6 +142,12 @@ RawImage developDng(Uint8List bytes) {
   final out = Uint16List(cw * ch * 3);
   final m = [for (final r in toPp) ...r];
   final g0 = exposure / neutral[0], g1 = exposure / neutral[1], g2 = exposure / neutral[2];
+
+  // ---- chroma noise reduction (the camera's own JPEGs always get one)
+  final nr = chromaDenoise(rgb, aw, cx, cy, cw, ch, [g0, g1, g2]);
+  if (nr.radius > 0) {
+    notes.add('Réduction du bruit de chrominance (bruit ${nr.sigma.toStringAsFixed(4)}, rayon ${nr.radius} px)');
+  }
   var o = 0;
   for (var y = cy; y < cy + ch; y++) {
     var p = (y * aw + cx) * 3;
@@ -161,6 +167,116 @@ RawImage developDng(Uint8List bytes) {
   if (op3 != null) notes.addAll(_describeOpcodes3(op3.bytes));
 
   return RawImage(cw, ch, out, ifd0[0x112]?.first ?? 1, ifd0, notes);
+}
+
+/// Chroma noise reduction on demosaiced camera RGB, in place.
+///
+/// Works on white-balanced values in a square-root domain, where shot noise
+/// is about even from shadows to highlights. The image is split into a
+/// luminance and two colour differences; only the colour differences are
+/// smoothed (three box passes, close to a Gaussian), with a radius chosen
+/// from the measured chroma noise. Luminance, and so detail, is untouched.
+/// Averages over large areas, such as chart patches, do not change.
+({double sigma, int radius}) chromaDenoise(Float32List rgb, int stride,
+    int x0, int y0, int w, int h, Vec3 gains, {int? radius}) {
+  final n = w * h;
+  final c1 = Float32List(n), c2 = Float32List(n);
+  for (var y = 0; y < h; y++) {
+    var p = ((y + y0) * stride + x0) * 3;
+    var q = y * w;
+    for (var x = 0; x < w; x++, p += 3, q++) {
+      final r = _sq(rgb[p] * gains[0]);
+      final g = _sq(rgb[p + 1] * gains[1]);
+      final b = _sq(rgb[p + 2] * gains[2]);
+      c1[q] = r - g;
+      c2[q] = b - g;
+    }
+  }
+  // Noise: median absolute difference between pixels 2 apart (demosaicing
+  // correlates neighbours), on a sparse grid.
+  final diffs = <double>[];
+  final step = math.max(1, math.sqrt(n / 200000).floor());
+  for (var y = 0; y < h; y += step) {
+    for (var x = 0; x + 2 < w; x += step) {
+      final q = y * w + x;
+      diffs.add((c1[q] - c1[q + 2]).abs());
+      diffs.add((c2[q] - c2[q + 2]).abs());
+    }
+  }
+  diffs.sort();
+  final sigma = diffs.isEmpty ? 0.0 : diffs[diffs.length ~/ 2] * 1.4826 / math.sqrt2;
+  // Radius grows with the noise and with the image size.
+  final scale = math.max(w, h) / 4000;
+  final r = radius ?? (sigma < 0.002 ? 0 : (sigma * 500 * scale).round().clamp(1, (12 * scale).ceil()));
+  if (r == 0) return (sigma: sigma, radius: 0);
+  for (final c in [c1, c2]) {
+    for (var pass = 0; pass < 3; pass++) {
+      _boxLines(c, h, w, w, 1, r); // rows
+      _boxColumns(c, w, h, r);
+    }
+  }
+  for (var y = 0; y < h; y++) {
+    var p = ((y + y0) * stride + x0) * 3;
+    var q = y * w;
+    for (var x = 0; x < w; x++, p += 3, q++) {
+      final r0 = _sq(rgb[p] * gains[0]);
+      final g0 = _sq(rgb[p + 1] * gains[1]);
+      final b0 = _sq(rgb[p + 2] * gains[2]);
+      // Keep the luminance (r + 2g + b) / 4, take the smoothed differences.
+      final l = (r0 + 2 * g0 + b0) / 4;
+      final g = l - (c1[q] + c2[q]) / 4;
+      final rr = math.max(0.0, g + c1[q]), gg = math.max(0.0, g), bb = math.max(0.0, g + c2[q]);
+      rgb[p] = rr * rr / gains[0];
+      rgb[p + 1] = gg * gg / gains[1];
+      rgb[p + 2] = bb * bb / gains[2];
+    }
+  }
+  return (sigma: sigma, radius: r);
+}
+
+double _sq(double v) => v <= 0 ? 0.0 : (v >= 1 ? 1.0 : math.sqrt(v));
+
+/// Box mean of radius [r] along [count] lines of [len] samples, in place.
+/// Line k starts at k * [lineStep]; samples are [step] apart.
+void _boxLines(Float32List a, int count, int len, int lineStep, int step, int r) {
+  final buf = Float32List(len);
+  final inv = 1 / (2 * r + 1);
+  for (var k = 0; k < count; k++) {
+    final base = k * lineStep;
+    for (var i = 0; i < len; i++) {
+      buf[i] = a[base + i * step];
+    }
+    var sum = 0.0;
+    for (var i = -r; i <= r; i++) {
+      sum += buf[i.clamp(0, len - 1)];
+    }
+    for (var i = 0; i < len; i++) {
+      a[base + i * step] = sum * inv;
+      sum += buf[math.min(len - 1, i + r + 1)] - buf[math.max(0, i - r)];
+    }
+  }
+}
+
+/// Box mean of radius [r] down the columns of a [w] x [h] plane, in place,
+/// row by row so memory is read in order.
+void _boxColumns(Float32List a, int w, int h, int r) {
+  final src = Float32List.fromList(a);
+  final sum = Float64List(w);
+  final inv = 1 / (2 * r + 1);
+  for (var i = -r; i <= r; i++) {
+    final o = i.clamp(0, h - 1) * w;
+    for (var x = 0; x < w; x++) {
+      sum[x] += src[o + x];
+    }
+  }
+  for (var y = 0; y < h; y++) {
+    final o = y * w;
+    final add = math.min(h - 1, y + r + 1) * w, sub = math.max(0, y - r) * w;
+    for (var x = 0; x < w; x++) {
+      a[o + x] = sum[x] * inv;
+      sum[x] += src[add + x] - src[sub + x];
+    }
+  }
 }
 
 int _u16(double v) => v <= 0 ? 0 : (v >= 1 ? 65535 : (v * 65535 + 0.5).toInt());

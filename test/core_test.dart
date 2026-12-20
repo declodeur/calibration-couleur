@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:calibration_couleur/core/dng.dart';
 import 'package:calibration_couleur/core/engine.dart';
 import 'package:calibration_couleur/core/icc_writer.dart';
 import 'package:calibration_couleur/core/tiff.dart';
@@ -183,5 +185,43 @@ void main() {
     expect(offs.length, 2);
     expect(bytes.sublist(offs[1], offs[1] + 100), blob);
     expect(ifd.exif![0x8827]!.first, 400);
+  });
+
+  test('Bruit de chrominance réduit, moyenne conservée', () {
+    const w = 400, h = 300;
+    final rnd = math.Random(1);
+    final rgb = Float32List(w * h * 3);
+    for (var i = 0; i < rgb.length; i += 3) {
+      final l = 0.04 * (rnd.nextDouble() - 0.5);
+      rgb[i] = 0.20 + l + 0.03 * (rnd.nextDouble() - 0.5);
+      rgb[i + 1] = 0.15 + l + 0.03 * (rnd.nextDouble() - 0.5);
+      rgb[i + 2] = 0.10 + l + 0.03 * (rnd.nextDouble() - 0.5);
+    }
+    double mean(int c) {
+      var s = 0.0;
+      for (var i = c; i < rgb.length; i += 3) {
+        s += rgb[i];
+      }
+      return s / (w * h);
+    }
+
+    double chromaSd() {
+      var s = 0.0, s2 = 0.0;
+      for (var i = 0; i < rgb.length; i += 3) {
+        final d = rgb[i] - rgb[i + 2];
+        s += d;
+        s2 += d * d;
+      }
+      final m = s / (w * h);
+      return math.sqrt(s2 / (w * h) - m * m);
+    }
+
+    final before = [mean(0), mean(1), mean(2)], sd0 = chromaSd();
+    final nr = chromaDenoise(rgb, w, 0, 0, w, h, [1, 1, 1]);
+    expect(nr.radius, greaterThan(0));
+    expect(chromaSd(), lessThan(sd0 / 2));
+    for (var c = 0; c < 3; c++) {
+      expect(mean(c), closeTo(before[c], 0.002));
+    }
   });
 }
