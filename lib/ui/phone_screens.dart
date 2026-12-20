@@ -6,6 +6,7 @@ import '../core/engine.dart';
 import '../version.dart';
 import 'app_state.dart';
 import 'compare_view.dart';
+import 'gallery_screen.dart';
 import 'parts.dart';
 
 /// Phone layout, first screen: the active profile, recent photos, and the
@@ -13,6 +14,15 @@ import 'parts.dart';
 class HomeScreen extends StatelessWidget {
   final AppState state;
   const HomeScreen({super.key, required this.state});
+
+  /// On Android, the phone's photos newest first; elsewhere the file dialog.
+  Future<bool> _pick(BuildContext context) async {
+    if (!state.canCapture) return state.pickPhoto();
+    final ok = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => GalleryScreen(state: state)),
+    );
+    return ok ?? false;
+  }
 
   Future<void> _go(BuildContext context, Future<bool> Function() open) async {
     if (await open() && context.mounted) {
@@ -99,8 +109,10 @@ class HomeScreen extends StatelessWidget {
                             '${frenchDate(r.when)}',
                           ),
                           enabled: state.idle,
-                          onTap: () =>
-                              _go(context, () => state.openPath(r.path)),
+                          onTap: () => _go(
+                            context,
+                            () => state.openPath(r.path, name: r.name),
+                          ),
                         ),
                     ],
                     const SizedBox(height: 16),
@@ -140,7 +152,7 @@ class HomeScreen extends StatelessWidget {
                         subtitle: 'JPEG ou DNG',
                         filled: !state.canCapture,
                         onPressed: state.idle
-                            ? () => _go(context, state.pickPhoto)
+                            ? () => _go(context, () => _pick(context))
                             : null,
                       ),
                     ],
@@ -187,7 +199,7 @@ class _HomeMenu extends StatelessWidget {
       onSelected: (v) {
         switch (v) {
           case 'load':
-            state.loadProfile();
+            showProfilePicker(context, state);
           case 'export':
             state.exportProfile();
           case 'forget':
@@ -293,7 +305,9 @@ class _ProfileCard extends StatelessWidget {
                     child: const Text('Voir le rapport'),
                   ),
                 OutlinedButton(
-                  onPressed: state.idle ? state.loadProfile : null,
+                  onPressed: state.idle
+                      ? () => showProfilePicker(context, state)
+                      : null,
                   child: Text(
                     p == null ? 'Charger un profil' : 'Changer de profil',
                   ),
@@ -403,7 +417,7 @@ class PhotoScreen extends StatelessWidget {
                 tooltip: 'Options',
                 onSelected: (v) {
                   if (v == 'export') state.exportProfile();
-                  if (v == 'load') state.loadProfile();
+                  if (v == 'load') showProfilePicker(context, state);
                 },
                 itemBuilder: (_) => [
                   PopupMenuItem(
@@ -428,8 +442,6 @@ class PhotoScreen extends StatelessWidget {
                   child: CompareView(
                     before: state.shownOriginal!,
                     after: state.shownCorrected,
-                    showAfter: state.showAfter,
-                    onToggle: state.toggleAfter,
                     controller: state.viewer,
                     touch: true,
                     fullWidth: ph.image.width,
@@ -437,6 +449,9 @@ class PhotoScreen extends StatelessWidget {
                     chart: placing || !state.showGrid ? null : state.chart,
                     manualPoints: state.manual,
                     onPlace: state.tapManual,
+                    onZone: state.designating ? state.setZone : null,
+                    zone: state.designating ? state.zone : null,
+                    onVisible: state.setVisible,
                   ),
                 ),
               ),
@@ -444,13 +459,68 @@ class PhotoScreen extends StatelessWidget {
                 top: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: placing ? _placing(context) : _panel(context),
+                  child: placing
+                      ? _placing(context)
+                      : state.designating
+                      ? _designating(context)
+                      : _panel(context),
                 ),
               ),
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _designating(BuildContext context) {
+    final theme = Theme.of(context);
+    final idle = state.idle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Désigner la mire', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 4),
+        Text(
+          state.busy ??
+              'Entoure-la à peu près d\'un glisser du doigt. Ou zoome dessus '
+                  '(deux doigts) : la vue affichée sert alors de zone.',
+        ),
+        const SizedBox(height: 12),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          onPressed: idle ? state.searchZone : null,
+          child: Text(
+            state.zone == null
+                ? 'Chercher dans la vue'
+                : 'Chercher dans la zone',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                onPressed: idle ? state.cancelDesignate : null,
+                child: const Text('Annuler'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                onPressed: idle ? state.startDesignate : null,
+                child: const Text('Placer les 4 coins'),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

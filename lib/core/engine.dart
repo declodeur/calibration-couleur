@@ -115,6 +115,40 @@ ChartMeasurement? measureChart(Photo photo) {
   return ChartMeasurement(loc, samples, _fit(samples, photo));
 }
 
+/// Searches the chart only inside a zone the user drew around it, or the
+/// part of the photo they zoomed on (image pixels, upright). The zone is
+/// enlarged a little and searched at a finer scale than the whole photo, so
+/// a small or busy chart is found more easily.
+ChartMeasurement? measureChartIn(Photo photo, math.Rectangle<double> zone) {
+  final im = photo.image;
+  final mx = zone.width * 0.08, my = zone.height * 0.08;
+  final x0 = math.max(0, (zone.left - mx).floor());
+  final y0 = math.max(0, (zone.top - my).floor());
+  final x1 = math.min(im.width, (zone.left + zone.width + mx).ceil());
+  final y1 = math.min(im.height, (zone.top + zone.height + my).ceil());
+  if (x1 - x0 < 16 || y1 - y0 < 16) return null;
+  final crop = img.copyCrop(im, x: x0, y: y0, width: x1 - x0, height: y1 - y0);
+  math.Point<double> moved(math.Point<double> p) =>
+      math.Point(p.x + x0, p.y + y0);
+  (ChartLocation, PatchSamples)? best;
+  for (final side in const [1400, 2800]) {
+    final det = detectChartCandidates(crop, maxSide: side);
+    final placed = [
+      for (final c in det.candidates)
+        ChartLocation.fromCorners(moved(c.cornerCenters[0]),
+            moved(c.cornerCenters[1]), moved(c.cornerCenters[2]),
+            moved(c.cornerCenters[3])),
+    ];
+    best = chooseBestPlacement(
+        placed, (c) => samplePatches(photo.sampleImage, c), photo.space);
+    if (best != null) break;
+    if (math.max(crop.width, crop.height) <= side) break;
+  }
+  if (best == null) return null;
+  final (loc, samples) = best;
+  return ChartMeasurement(loc, samples, _fit(samples, photo));
+}
+
 /// Fits a profile with the chart placed by hand (centres of the corner
 /// patches 1, 7, 22 and 28, in image pixels).
 ChartMeasurement measureChartAt(Photo photo, List<math.Point<double>> corners) {

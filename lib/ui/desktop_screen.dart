@@ -34,18 +34,25 @@ class _DesktopScreenState extends State<DesktopScreen> {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
           if (_canSave) s.savePhoto(_format);
         },
-        const SingleActivator(LogicalKeyboardKey.space): () {
-          if (s.manual == null && s.shownCorrected != null) s.toggleAfter();
-        },
         const SingleActivator(LogicalKeyboardKey.keyG): () {
           if (s.chart != null) s.toggleGrid();
         },
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (s.manual != null) s.cancelManual();
+          if (s.designating) s.cancelDesignate();
         },
       },
       child: Focus(
         autofocus: true,
+        // Space held: the original, as long as the key is down.
+        onKeyEvent: (node, e) {
+          if (e.logicalKey != LogicalKeyboardKey.space) {
+            return KeyEventResult.ignored;
+          }
+          if (e is KeyDownEvent) s.setPeek(true);
+          if (e is KeyUpEvent) s.setPeek(false);
+          return KeyEventResult.handled;
+        },
         child: ListenableBuilder(
           listenable: s,
           builder: (context, _) => Scaffold(
@@ -111,19 +118,6 @@ class _DesktopScreenState extends State<DesktopScreen> {
             )
           else
             const Spacer(),
-          if (ph != null && s.shownCorrected != null && s.manual == null)
-            Tooltip(
-              message: 'Clic sur la photo ou Espace pour basculer',
-              child: SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Avant')),
-                  ButtonSegment(value: true, label: Text('Après')),
-                ],
-                selected: {s.showAfter},
-                showSelectedIcon: false,
-                onSelectionChanged: (v) => s.setShowAfter(v.first),
-              ),
-            ),
           if (ph != null && s.chart != null) ...[
             const SizedBox(width: 8),
             IconButton(
@@ -207,17 +201,64 @@ class _DesktopScreenState extends State<DesktopScreen> {
             child: CompareView(
               before: s.shownOriginal!,
               after: s.shownCorrected,
-              showAfter: s.showAfter,
-              onToggle: s.toggleAfter,
               controller: s.viewer,
+              forceBefore: s.peekBefore,
               fullWidth: ph.image.width,
               fullHeight: ph.image.height,
               chart: placing || !s.showGrid ? null : s.chart,
               manualPoints: s.manual,
               onPlace: s.tapManual,
+              onZone: s.designating ? s.setZone : null,
+              zone: s.designating ? s.zone : null,
+              onVisible: s.setVisible,
             ),
           ),
         ),
+        if (s.designating)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: Center(
+              child: Material(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          s.busy ??
+                              'Entoure la mire à la souris, ou zoome dessus '
+                                  '(molette) : la vue sert alors de zone.',
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      FilledButton(
+                        onPressed: s.idle ? s.searchZone : null,
+                        child: Text(
+                          s.zone == null
+                              ? 'Chercher dans la vue'
+                              : 'Chercher dans la zone',
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: s.idle ? s.startManual : null,
+                        child: const Text('Placer les 4 coins'),
+                      ),
+                      TextButton(
+                        onPressed: s.idle ? s.cancelDesignate : null,
+                        child: const Text('Annuler (Échap)'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (placing)
           Positioned(
             left: 16,
@@ -343,11 +384,13 @@ class _DesktopScreenState extends State<DesktopScreen> {
                 children: [
                   if (ph != null)
                     OutlinedButton(
-                      onPressed: idle ? s.startManual : null,
-                      child: const Text('Placer les coins'),
+                      onPressed: idle ? s.startDesignate : null,
+                      child: const Text('Désigner la mire'),
                     ),
                   OutlinedButton(
-                    onPressed: idle ? s.loadProfile : null,
+                    onPressed: idle
+                        ? () => showProfilePicker(context, s)
+                        : null,
                     child: const Text('Charger un profil…'),
                   ),
                   OutlinedButton(

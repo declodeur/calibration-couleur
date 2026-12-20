@@ -26,6 +26,10 @@ Future<img.Image> displayJob(img.Image src, ColorSpace space,
 Future<ChartMeasurement?> measureAutoJob(Photo photo) =>
     Isolate.run(() => measureChart(photo));
 
+Future<ChartMeasurement?> measureZoneJob(
+        Photo photo, math.Rectangle<double> zone) =>
+    Isolate.run(() => measureChartIn(photo, zone));
+
 Future<ChartMeasurement> measureManualJob(
         Photo photo, List<math.Point<double>> corners) =>
     Isolate.run(() => measureChartAt(photo, corners));

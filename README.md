@@ -26,10 +26,22 @@ correction à d'autres photos.
 Luminosité et trois curseurs (Luminosité, Teinte, Saturation) de 0 à 100 %,
 mélangés dans l'espace CIE LCh. Le dosage est enregistré dans le profil.
 
-Un clic (ou une touche sur le téléphone) sur la photo passe de l'après à
-l'avant et inversement, sans perdre le zoom ; sous Windows, aussi la barre
-d'espace. Les carrés de la mire détectée s'affichent ou se masquent avec le
-bouton grille (touche G sous Windows).
+Maintenir le clic (ou le doigt, ou la barre d'espace sous Windows) sur la
+photo montre l'original ; la correction revient au relâchement. Les carrés de
+la mire détectée s'affichent ou se masquent avec le bouton grille (touche G
+sous Windows).
+
+**Désigner la mire** : si elle n'est pas trouvée, l'entourer à peu près (ou
+zoomer dessus, la vue affichée sert alors de zone), puis « Chercher dans la
+zone » ; en dernier recours, « Placer les 4 coins ».
+
+Sur Android, « Ouvrir une photo » montre les photos JPEG et DNG du téléphone,
+les plus récentes en premier (« Fichiers » pour parcourir ailleurs). Sous
+Windows, la fenêtre d'ouverture reprend le dernier dossier utilisé.
+
+Chaque mire mesurée est gardée dans la liste des profils (« Charger un
+profil »), une par photo ; la mire de la photo précédente devient le profil
+actif de la suivante.
 
 Le dosage se comporte comme une exposition : *Couleurs* garde la luminosité
 de l'original et applique les teintes et la saturation corrigées à cette

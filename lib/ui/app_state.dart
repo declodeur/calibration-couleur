@@ -59,6 +59,7 @@ class RecentPhoto {
 /// the Windows layouts are two views of this one state.
 class AppState extends ChangeNotifier {
   static const _camera = MethodChannel('calibration_couleur/camera');
+  static const _media = MethodChannel('calibration_couleur/media');
 
   /// Messages for the user (shown as snack bars by the screens).
   final _messages = StreamController<String>.broadcast();
@@ -83,11 +84,21 @@ class AppState extends ChangeNotifier {
   String? busy;
   int quality = 95;
   bool captureRaw = false;
+  String? lastFolder; // computer: folder of the last photo opened
 
-  /// Before / after shown on the photo, and whether the patch squares of
-  /// the detected chart are drawn on it.
-  bool showAfter = true;
+  /// Original shown while the Space key is held (Windows), and whether the
+  /// patch squares of the detected chart are drawn on the photo.
+  bool peekBefore = false;
   bool showGrid = false;
+
+  /// Designating the chart: the zone drawn around it (image pixels), and
+  /// the part of the photo on screen, used when no zone is drawn.
+  bool designating = false;
+  math.Rectangle<double>? zone;
+  math.Rectangle<double>? _visible;
+
+  /// Profiles kept by the app, newest first.
+  List<StoredProfile> library = [];
 
   /// Zoom and pan of the photo, kept when switching before / after.
   final viewer = TransformationController();
@@ -156,6 +167,7 @@ class AppState extends ChangeNotifier {
         quality = j['quality'] as int? ?? quality;
         captureRaw = j['captureRaw'] as bool? ?? captureRaw;
         showGrid = j['showGrid'] as bool? ?? showGrid;
+        lastFolder = j['lastFolder'] as String?;
       }
     } catch (_) {}
     try {
@@ -165,10 +177,88 @@ class AppState extends ChangeNotifier {
           for (final j in jsonDecode(await f.readAsString()) as List)
             RecentPhoto.fromJson(j as Map<String, dynamic>),
         ];
-        recents.removeWhere((r) => !File(r.path).existsSync());
+        recents.removeWhere(
+          (r) => !r.path.startsWith('content://') && !File(r.path).existsSync(),
+        );
+        // Clean up duplicates left by earlier versions.
+        final seen = <String>{};
+        recents.retainWhere((r) => seen.add(r.name));
       }
     } catch (_) {}
+    await _loadLibrary();
     notifyListeners();
+  }
+
+  // ------------------------------------------------------------ library
+
+  Future<Directory> _libraryDir() async {
+    final d = Directory(
+      '${(await _support()).path}${Platform.pathSeparator}profils',
+    );
+    await d.create(recursive: true);
+    return d;
+  }
+
+  Future<void> _loadLibrary() async {
+    final list = <StoredProfile>[];
+    try {
+      await for (final f in (await _libraryDir()).list()) {
+        if (f is! File || !f.path.toLowerCase().endsWith('.json')) continue;
+        try {
+          final p = ColorProfile.fromJson(
+            jsonDecode(await f.readAsString()) as Map<String, dynamic>,
+          );
+          list.add(StoredProfile(f.path, p));
+        } catch (_) {}
+      }
+    } catch (_) {}
+    list.sort((a, b) => b.profile.created.compareTo(a.profile.created));
+    library = list;
+  }
+
+  /// Keeps a copy of a profile in the app (at most 30, newest kept).
+  Future<void> _storeInLibrary(ColorProfile p) async {
+    try {
+      final dir = await _libraryDir();
+      // One profile per photo: measuring the same photo again replaces it.
+      for (final old in library.where(
+        (sp) =>
+            p.sourceName != null && sp.profile.sourceName == p.sourceName,
+      )) {
+        try {
+          await File(old.path).delete();
+        } catch (_) {}
+      }
+      final f = File(
+        '${dir.path}${Platform.pathSeparator}profil_${p.created.millisecondsSinceEpoch}.json',
+      );
+      await f.writeAsString(jsonEncode(p.withMix(CorrectionMix.full).toJson()));
+      await _loadLibrary();
+      for (final old in library.skip(30)) {
+        try {
+          await File(old.path).delete();
+        } catch (_) {}
+      }
+      if (library.length > 30) library = library.sublist(0, 30);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Makes a kept profile the active one.
+  Future<void> useStoredProfile(StoredProfile sp) async {
+    _set(() {
+      activeProfile = sp.profile;
+      source = CorrectionSource.profile;
+    });
+    await _rememberProfile(sp.profile);
+    await _refreshCorrected();
+  }
+
+  Future<void> deleteStoredProfile(StoredProfile sp) async {
+    try {
+      await File(sp.path).delete();
+    } catch (_) {}
+    _set(() => library.remove(sp));
   }
 
   Future<void> _rememberProfile(ColorProfile? p) async {
@@ -189,6 +279,7 @@ class AppState extends ChangeNotifier {
           'quality': quality,
           'captureRaw': captureRaw,
           'showGrid': showGrid,
+          'lastFolder': ?lastFolder,
         }),
       );
     } catch (_) {}
@@ -209,7 +300,10 @@ class AppState extends ChangeNotifier {
     img.Image? thumbSource,
   }) async {
     String? thumb;
-    final old = recents.where((r) => r.path == path).firstOrNull;
+    // The same photo opened twice can come with two paths (Android copies a
+    // picked file to a new cache folder each time): one entry per name.
+    bool same(RecentPhoto r) => r.path == path || r.name == name;
+    final old = recents.where(same).firstOrNull;
     if (thumbSource != null) {
       try {
         final small = img.copyResize(
@@ -224,7 +318,7 @@ class AppState extends ChangeNotifier {
         thumb = f.path;
       } catch (_) {}
     }
-    recents.removeWhere((r) => r.path == path);
+    recents.removeWhere(same);
     recents.insert(
       0,
       RecentPhoto(
@@ -241,8 +335,9 @@ class AppState extends ChangeNotifier {
     await _saveRecents();
   }
 
-  void toggleAfter() => _set(() => showAfter = !showAfter);
-  void setShowAfter(bool v) => _set(() => showAfter = v);
+  void setPeek(bool v) {
+    if (v != peekBefore) _set(() => peekBefore = v);
+  }
 
   void toggleGrid() {
     _set(() => showGrid = !showGrid);
@@ -305,6 +400,7 @@ class AppState extends ChangeNotifier {
     // check the extension here.
     final files = await FilePicker.pickFiles(
       dialogTitle: 'Ouvrir une photo JPEG ou RAW (DNG)',
+      initialDirectory: Platform.isAndroid ? null : lastFolder,
       type: Platform.isAndroid ? FileType.any : FileType.custom,
       allowedExtensions: Platform.isAndroid
           ? null
@@ -317,13 +413,51 @@ class AppState extends ChangeNotifier {
       _say('Formats acceptés : JPEG et DNG.');
       return false;
     }
-    return _open(file.name, file.readAsBytes, path: file.path);
+    final path = file.path;
+    if (path != null && !Platform.isAndroid) {
+      lastFolder = File(path).parent.path;
+      unawaited(_saveSettings());
+    }
+    return _open(file.name, file.readAsBytes, path: path);
   }
 
-  Future<bool> openPath(String path) => _open(
-    path.split(RegExp(r'[\\/]')).last,
-    () => File(path).readAsBytes(),
-    path: path,
+  Future<bool> openPath(String path, {String? name}) {
+    if (path.startsWith('content://')) {
+      return _open(name ?? 'photo', () async {
+        final b = await _media.invokeMethod<Uint8List>('read', {'uri': path});
+        if (b == null) throw 'fichier illisible';
+        return b;
+      }, path: path);
+    }
+    return _open(
+      name ?? path.split(RegExp(r'[\\/]')).last,
+      () => File(path).readAsBytes(),
+      path: path,
+    );
+  }
+
+  /// Photos of the phone (JPEG and DNG), newest first. Null when the user
+  /// refused access to the photos.
+  Future<List<MediaItem>?> listMedia() async {
+    try {
+      final r = await _media.invokeListMethod<Map>('list');
+      if (r == null) return null;
+      final items = [for (final m in r) MediaItem.fromMap(m)];
+      items.sort((a, b) => b.date.compareTo(a.date));
+      return items;
+    } on PlatformException catch (e) {
+      _say(e.message ?? 'Accès aux photos impossible.');
+      return null;
+    }
+  }
+
+  final _thumbs = <String, Future<Uint8List?>>{};
+
+  Future<Uint8List?> thumbnail(String uri) => _thumbs.putIfAbsent(
+    uri,
+    () => _media
+        .invokeMethod<Uint8List>('thumbnail', {'uri': uri, 'size': 256})
+        .catchError((_) => null),
   );
 
   /// Opens the phone's camera. Returns true once the new photo is open.
@@ -365,6 +499,12 @@ class AppState extends ChangeNotifier {
           ? await displayJob(preview, ph.space, null, true)
           : preview;
       final shown = await _toUiImage(display);
+      // The chart of the previous photo becomes the profile for this one.
+      final previous = chartProfile;
+      if (previous != null && source == CorrectionSource.chart) {
+        activeProfile = previous;
+        unawaited(_rememberProfile(previous));
+      }
       _set(() {
         photo = ph;
         photoPath = path;
@@ -376,7 +516,9 @@ class AppState extends ChangeNotifier {
         chartState = ChartState.searching;
         manual = null;
         source = CorrectionSource.profile;
-        showAfter = true;
+        peekBefore = false;
+        designating = false;
+        zone = null;
         viewer.value = Matrix4.identity();
       });
       if (!ph.spaceFromIcc) {
@@ -418,6 +560,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _useMeasurement(ChartMeasurement m) async {
+    unawaited(_storeInLibrary(m.profile));
     _set(() {
       chart = m.location;
       chartProfile = m.profile;
@@ -427,8 +570,60 @@ class AppState extends ChangeNotifier {
     await _refreshCorrected();
   }
 
-  void startManual() => _set(() => manual = []);
+  void startManual() => _set(() {
+    designating = false;
+    zone = null;
+    manual = [];
+  });
   void cancelManual() => _set(() => manual = null);
+
+  void startDesignate() => _set(() {
+    manual = null;
+    zone = null;
+    designating = true;
+  });
+  void cancelDesignate() => _set(() {
+    designating = false;
+    zone = null;
+  });
+  void setZone(math.Rectangle<double> r) => _set(() => zone = r);
+  void setVisible(math.Rectangle<double> r) => _visible = r;
+
+  /// Searches the chart in the drawn zone, or in the part of the photo on
+  /// screen when no zone was drawn.
+  Future<void> searchZone() async {
+    final ph = photo;
+    var z = zone;
+    if (ph == null) return;
+    if (z == null || z.width < 8 || z.height < 8) {
+      z =
+          _visible ??
+          math.Rectangle(
+            0,
+            0,
+            ph.image.width.toDouble(),
+            ph.image.height.toDouble(),
+          );
+    }
+    final area = z;
+    final m = await _run(
+      'Recherche de la mire dans la zone…',
+      () => measureZoneJob(ph, area),
+    );
+    if (!identical(ph, photo)) return;
+    if (m == null) {
+      _say(
+        'Mire non trouvée dans cette zone. Entoure-la de plus près, '
+        'ou place les 4 coins.',
+      );
+      return;
+    }
+    _set(() {
+      designating = false;
+      zone = null;
+    });
+    await _useMeasurement(m);
+  }
 
   Future<void> tapManual(math.Point<double> p) async {
     final pts = manual;
@@ -466,13 +661,18 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ profiles
 
+  /// Loads a profile file from anywhere (the kept ones are in [library]).
   Future<void> loadProfile() async {
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Charger un profil',
+      dialogTitle: 'Charger un profil (.json)',
       type: FileType.custom,
       allowedExtensions: const ['json'],
     );
     if (files.isEmpty) return;
+    if (!files.first.name.toLowerCase().endsWith('.json')) {
+      _say('Un profil est un fichier .json.');
+      return;
+    }
     await _run('Chargement du profil…', () async {
       final text = utf8.decode(await files.first.readAsBytes());
       final p = ColorProfile.fromJson(jsonDecode(text) as Map<String, dynamic>);
@@ -481,6 +681,7 @@ class AppState extends ChangeNotifier {
         source = CorrectionSource.profile;
       });
       await _rememberProfile(p);
+      await _storeInLibrary(p);
       await _refreshCorrected();
     });
   }
@@ -559,5 +760,34 @@ class AppState extends ChangeNotifier {
     }
     _say('Photo enregistrée.');
     return true;
+  }
+}
+
+/// A profile kept by the app, in its support folder.
+class StoredProfile {
+  final String path;
+  final ColorProfile profile;
+  StoredProfile(this.path, this.profile);
+}
+
+/// A photo of the phone's gallery.
+class MediaItem {
+  final String uri;
+  final String name;
+  final bool raw;
+  final DateTime date;
+  MediaItem(this.uri, this.name, this.raw, this.date);
+
+  static MediaItem fromMap(Map m) {
+    final taken = (m['taken'] as num?)?.toInt() ?? 0;
+    final modified = (m['modified'] as num?)?.toInt() ?? 0;
+    final name = m['name'] as String? ?? 'photo';
+    return MediaItem(
+      m['uri'] as String,
+      name,
+      (m['mime'] as String? ?? '').contains('dng') ||
+          name.toLowerCase().endsWith('.dng'),
+      DateTime.fromMillisecondsSinceEpoch(taken > 0 ? taken : modified * 1000),
+    );
   }
 }

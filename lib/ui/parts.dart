@@ -146,8 +146,8 @@ class ChartStatus extends StatelessWidget {
         );
         text = 'Pas de mire trouvée';
         action = TextButton(
-          onPressed: state.idle ? state.startManual : null,
-          child: const Text('Placer les coins'),
+          onPressed: state.idle ? state.startDesignate : null,
+          child: const Text('Désigner la mire'),
         );
       default:
         icon = const SizedBox(width: 20);
@@ -497,4 +497,104 @@ class _MessageListenerState extends State<MessageListener> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// Kept profiles, newest first, and a way to load one from a file.
+Future<void> showProfilePicker(BuildContext context, AppState state) {
+  final wide = MediaQuery.sizeOf(context).width >= 900;
+  Widget body(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final theme = Theme.of(context);
+      final active = state.activeProfile;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text('Choisir un profil', style: theme.textTheme.titleLarge),
+          ),
+          if (state.library.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                'Aucun profil gardé pour l\'instant : chaque mire mesurée '
+                'est ajoutée ici.',
+              ),
+            ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final sp in state.library)
+                  ListTile(
+                    minTileHeight: 64,
+                    leading: const ChartSwatch(),
+                    title: Text(profileTitle(sp.profile)),
+                    subtitle: Text(
+                      '${sp.profile.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
+                      '${sp.profile.sourceName != null ? ' · ${sp.profile.sourceName}' : ''}'
+                      '${sp.profile.meanDeLeaveOneOut != null ? ' · ΔE ${deText(sp.profile.meanDeLeaveOneOut!)}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    selected:
+                        active != null && active.created == sp.profile.created,
+                    trailing: IconButton(
+                      tooltip: 'Retirer de la liste',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => state.deleteStoredProfile(sp),
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      state.useStoredProfile(sp);
+                    },
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+              ),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Ouvrir un fichier .json…'),
+              onPressed: () {
+                Navigator.pop(context);
+                state.loadProfile();
+              },
+            ),
+          ),
+        ],
+      );
+    },
+  );
+  if (wide) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560, maxHeight: 640),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: body(context),
+          ),
+        ),
+      ),
+    );
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (context) => ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+      ),
+      child: SafeArea(child: body(context)),
+    ),
+  );
 }
