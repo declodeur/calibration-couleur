@@ -424,7 +424,7 @@ List<ChartLocation> _placements(List<_Node> nodes) {
   final minI = nodes.map((n) => n.i).reduce(math.min);
   final maxI = nodes.map((n) => n.i).reduce(math.max);
   final minJ = nodes.map((n) => n.j).reduce(math.min);
-  final spanI = maxI - minI + 1, spanJ = maxJ - minJ + 1;
+  final maxJ = nodes.map((n) => n.j).reduce(math.max);
 
   final src = [for (final n in nodes) math.Point<double>(n.i.toDouble(), n.j.toDouble())];
   final dst = [for (final n in nodes) math.Point<double>(n.blob.x, n.blob.y)];
