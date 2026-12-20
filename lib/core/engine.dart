@@ -96,8 +96,9 @@ class ChartMeasurement {
   ChartMeasurement(this.location, this.samples, this.profile);
 }
 
-ColorProfile _fit(PatchSamples s, Photo photo) => fitProfile(s, photo.space,
-    sourceName: photo.name, sourceKind: photo.isRaw ? 'raw' : 'jpeg');
+ChartMeasurement _measure(ChartLocation loc, PatchSamples s, Photo photo) =>
+    ChartMeasurement(loc, s, fitProfile(s, photo.space,
+        sourceName: photo.name, sourceKind: photo.isRaw ? 'raw' : 'jpeg'));
 
 /// Finds the chart automatically and fits a profile. Null if not found.
 ChartMeasurement? measureChart(Photo photo) {
@@ -112,7 +113,7 @@ ChartMeasurement? measureChart(Photo photo) {
   }
   if (best == null) return null;
   final (loc, samples) = best;
-  return ChartMeasurement(loc, samples, _fit(samples, photo));
+  return _measure(loc, samples, photo);
 }
 
 /// Searches the chart only inside a zone the user drew around it, or the
@@ -140,13 +141,14 @@ ChartMeasurement? measureChartIn(Photo photo, math.Rectangle<double> zone) {
             moved(c.cornerCenters[3])),
     ];
     best = chooseBestPlacement(
-        placed, (c) => samplePatches(photo.sampleImage, c), photo.space);
+        placed, (c) => samplePatches(photo.sampleImage, c), photo.space,
+        lenient: true);
     if (best != null) break;
     if (math.max(crop.width, crop.height) <= side) break;
   }
   if (best == null) return null;
   final (loc, samples) = best;
-  return ChartMeasurement(loc, samples, _fit(samples, photo));
+  return _measure(loc, samples, photo);
 }
 
 /// Fits a profile with the chart placed by hand (centres of the corner
@@ -155,7 +157,7 @@ ChartMeasurement measureChartAt(Photo photo, List<math.Point<double>> corners) {
   final loc =
       ChartLocation.fromCorners(corners[0], corners[1], corners[2], corners[3]);
   final samples = samplePatches(photo.sampleImage, loc);
-  return ChartMeasurement(loc, samples, _fit(samples, photo));
+  return _measure(loc, samples, photo);
 }
 
 /// A colour transform baked into a 3D lookup table: encoded [inSpace] ->

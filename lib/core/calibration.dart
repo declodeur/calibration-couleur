@@ -602,10 +602,11 @@ double _lum(ColorSpace s, Vec3 l) =>
 (ChartLocation, PatchSamples)? chooseBestPlacement(
   List<ChartLocation> candidates,
   PatchSamples Function(ChartLocation) sample,
-  ColorSpace space,
-) {
+  ColorSpace space, {
+  bool lenient = false,
+}) {
   (ChartLocation, PatchSamples)? best;
-  var bestScore = double.infinity;
+  var bestScore = double.infinity, second = double.infinity;
   for (final c in candidates) {
     final PatchSamples s;
     try {
@@ -613,19 +614,28 @@ double _lum(ColorSpace s, Vec3 l) =>
     } catch (_) {
       continue;
     }
-    final score = _placementScore(s, space);
+    final score = placementScore(s, space);
     if (score < bestScore) {
+      second = bestScore;
       bestScore = score;
       best = (c, s);
+    } else if (score < second) {
+      second = score;
     }
   }
-  if (best == null || bestScore > 12) return null;
-  return best;
+  if (best == null) return null;
+  if (bestScore <= 12) return best;
+  // Uneven light or a strong tone curve raise the score of the right
+  // placement too; it still stands out clearly from the wrong ones. In a
+  // zone the user drew around the chart, the rule can be looser.
+  if (bestScore <= 18 && second >= 2 * bestScore) return best;
+  if (lenient && bestScore <= 25 && second >= 1.5 * bestScore) return best;
+  return null;
 }
 
 /// Mean dE2000 after an unconstrained 3x3 matrix fit in linear light, plus a
 /// penalty when patches are not uniform (the grid is off the patches).
-double _placementScore(PatchSamples s, ColorSpace space) {
+double placementScore(PatchSamples s, ColorSpace space) {
   final m = [for (final v in s.rgb) space.encodedToLinear(v)];
   final t = [for (final p in ChartSpec.patches) space.labToLinear(p.lab)];
   final mat = <List<double>>[];

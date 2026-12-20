@@ -424,7 +424,6 @@ List<ChartLocation> _placements(List<_Node> nodes) {
   final minI = nodes.map((n) => n.i).reduce(math.min);
   final maxI = nodes.map((n) => n.i).reduce(math.max);
   final minJ = nodes.map((n) => n.j).reduce(math.min);
-  final maxJ = nodes.map((n) => n.j).reduce(math.max);
   final spanI = maxI - minI + 1, spanJ = maxJ - minJ + 1;
 
   final src = [for (final n in nodes) math.Point<double>(n.i.toDouble(), n.j.toDouble())];
@@ -448,9 +447,13 @@ List<ChartLocation> _placements(List<_Node> nodes) {
     // Extent of the chart in (i, j) under this permutation.
     final extI = a[0] != 0 ? ChartSpec.cols : ChartSpec.rows;
     final extJ = a[2] != 0 ? ChartSpec.cols : ChartSpec.rows;
-    if (spanI > extI || spanJ > extJ) continue;
-    for (var oi = maxI - extI + 1; oi <= minI; oi++) {
-      for (var oj = maxJ - extJ + 1; oj <= minJ; oj++) {
+    // The grid found can be larger than the chart (its reflection on a
+    // shelf, a neighbouring grid of squares): then try every 7 x 4 window
+    // inside it; colours choose.
+    final loI = math.min(maxI - extI + 1, minI), hiI = math.max(maxI - extI + 1, minI);
+    final loJ = math.min(maxJ - extJ + 1, minJ), hiJ = math.max(maxJ - extJ + 1, minJ);
+    for (var oi = loI; oi <= hiI; oi++) {
+      for (var oj = loJ; oj <= hiJ; oj++) {
         // Map chart corners into (i, j), then into the image.
         math.Point<double> ij(double col, double row) {
           final i = a[0] * col + a[1] * row;
