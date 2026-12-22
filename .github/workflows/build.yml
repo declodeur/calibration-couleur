@@ -34,7 +34,23 @@ jobs:
           channel: stable
           flutter-version: 3.50.3
           cache: true
-      - run: flutter build apk --release --dart-define=APP_VERSION=0.1.${{ github.run_number }} --build-name=0.1.${{ github.run_number }} --build-number=${{ github.run_number }}
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No permanent signing key: this APK cannot update an installed version."
+          fi
+      - env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: flutter build apk --release --dart-define=APP_VERSION=0.1.${{ github.run_number }} --build-name=0.1.${{ github.run_number }} --build-number=${{ github.run_number }}
+      - name: Certificate of the APK
+        run: |
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" \
+            verify --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: calibration-couleur-android

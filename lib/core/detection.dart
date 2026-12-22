@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import 'chart.dart';
+import 'color_space.dart';
 import 'linalg.dart';
 
 /// Where the chart is in an image: maps chart grid coordinates (column 0..6,
@@ -50,33 +51,62 @@ class ChartLocation {
   Map<String, dynamic> toJson() => {'gridToImage': gridToImage.toJson()};
 }
 
+/// Light received at a point of the chart, read on the white border between
+/// two patches (linear RGB, chart grid coordinates).
+class BorderSample {
+  final double col, row;
+  final Vec3 linear;
+  const BorderSample(this.col, this.row, this.linear);
+}
+
 /// Measured colour of each patch, encoded 0..1 values in the image's space.
 class PatchSamples {
   final List<Vec3> rgb; // index = patch id - 1
   final List<double> noise; // std dev of the samples, 0..1
   final List<bool> clipped;
-  PatchSamples(this.rgb, this.noise, this.clipped);
+
+  /// White borders between the patches, to measure uneven light.
+  final List<BorderSample> borders;
+
+  /// Width of the patch edges, as a share of the patch pitch (0 = sharp),
+  /// and the pitch in pixels.
+  final double edgeWidth, pitch;
+  PatchSamples(this.rgb, this.noise, this.clipped,
+      {this.borders = const [], this.edgeWidth = 0, this.pitch = 100});
+}
+
+/// Reads one pixel at a time as encoded values (0..1).
+class PixelSource {
+  final int width, height;
+  final double clipLevel; // encoded value from which a channel is saturated
+  final void Function(int x, int y, List<double> out) read;
+  PixelSource(this.width, this.height, this.clipLevel, this.read);
+
+  factory PixelSource.image(img.Image im) {
+    final px = im.getBytes(order: img.ChannelOrder.rgb), w = im.width;
+    return PixelSource(im.width, im.height, 0.994, (x, y, out) {
+      final o = (y * w + x) * 3;
+      out[0] = px[o] / 255;
+      out[1] = px[o + 1] / 255;
+      out[2] = px[o + 2] / 255;
+    });
+  }
 }
 
 /// Samples the central part of each patch with a trimmed mean.
-PatchSamples samplePatches(img.Image im, ChartLocation loc,
-    {double half = 0.25}) {
+PatchSamples samplePatches(PixelSource im, ChartLocation loc,
+    {double half = 0.25, ColorSpace? space}) {
   final rgb = <Vec3>[];
   final noise = <double>[];
   final clipped = <bool>[];
   final w = im.width, h = im.height;
-  // 8-bit or 16-bit RGB, read straight from the buffer.
-  final is16 = im.format == img.Format.uint16;
-  final px8 = is16 ? null : im.getBytes(order: img.ChannelOrder.rgb);
-  final px16 = is16 ? im.buffer.asUint16List() : null;
-  final nc = im.numChannels;
-  final maxV = is16 ? 65535.0 : 255.0;
+  final px = List<double>.filled(3, 0);
   for (final p in ChartSpec.patches) {
     // Number of samples per side, about one per pixel, capped.
     final c = loc.center(p);
     final e = loc.gridToImage.map(p.col + half, p.row.toDouble());
     final side = (2 * c.distanceTo(e)).clamp(4, 60).round();
-    final ch = [<int>[], <int>[], <int>[]];
+    final ch = [<double>[], <double>[], <double>[]];
     for (var a = 0; a < side; a++) {
       for (var b = 0; b < side; b++) {
         final gx = p.col - half + 2 * half * (a + 0.5) / side;
@@ -84,17 +114,10 @@ PatchSamples samplePatches(img.Image im, ChartLocation loc,
         final q = loc.gridToImage.map(gx, gy);
         final x = q.x.floor(), y = q.y.floor();
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
-        if (is16) {
-          final o = (y * w + x) * nc;
-          ch[0].add(px16![o]);
-          ch[1].add(px16[o + 1]);
-          ch[2].add(px16[o + 2]);
-        } else {
-          final o = (y * w + x) * 3;
-          ch[0].add(px8![o]);
-          ch[1].add(px8[o + 1]);
-          ch[2].add(px8[o + 2]);
-        }
+        im.read(x, y, px);
+        ch[0].add(px[0]);
+        ch[1].add(px[1]);
+        ch[2].add(px[2]);
       }
     }
     if (ch[0].length < 4) {
@@ -108,19 +131,108 @@ PatchSamples samplePatches(img.Image im, ChartLocation loc,
       final cut = list.length ~/ 10;
       final kept = list.sublist(cut, list.length - cut);
       final m = kept.reduce((s, v) => s + v) / kept.length;
-      mean.add(m / maxV);
+      mean.add(m);
       var v = 0.0;
       for (final k in kept) {
         v += (k - m) * (k - m);
       }
-      sd = math.max(sd, math.sqrt(v / kept.length) / maxV);
-      if (m >= maxV * 0.994) clip = true;
+      sd = math.max(sd, math.sqrt(v / kept.length));
+      if (m >= im.clipLevel) clip = true;
     }
     rgb.add(mean);
     noise.add(sd);
     clipped.add(clip);
   }
-  return PatchSamples(rgb, noise, clipped);
+  if (space == null) return PatchSamples(rgb, noise, clipped);
+
+  // The white borders and the sharpness of the patch edges.
+  Vec3? linearAt(double gx, double gy) {
+    final q = loc.gridToImage.map(gx, gy);
+    if (!(q.x >= 0 && q.y >= 0 && q.x < w && q.y < h)) return null;
+    im.read(q.x.toInt(), q.y.toInt(), px);
+    return [for (var c = 0; c < 3; c++) space.trc[c].toLinear(px[c])];
+  }
+
+  final pitch = _pitch(loc);
+  final borders = <BorderSample>[];
+  void border(double col, double row, double hx, double hy) {
+    final ch = [<double>[], <double>[], <double>[]];
+    const n = 24;
+    for (var i = 0; i < n; i++) {
+      for (var j = -1; j <= 1; j++) {
+        final t = 2 * (i + 0.5) / n - 1;
+        final v = hx > hy
+            ? linearAt(col + t * hx, row + j * hy * 0.8)
+            : linearAt(col + j * hx * 0.8, row + t * hy);
+        if (v == null) continue;
+        for (var c = 0; c < 3; c++) {
+          ch[c].add(v[c]);
+        }
+      }
+    }
+    if (ch[0].length < 12) return;
+    borders.add(BorderSample(col, row, [
+      for (final l in ch)
+        () {
+          l.sort();
+          final cut = l.length ~/ 10;
+          final k = l.sublist(cut, l.length - cut);
+          return k.reduce((a, b) => a + b) / k.length;
+        }(),
+    ]));
+  }
+
+  for (var r = 0; r < ChartSpec.rows; r++) {
+    for (var c = 0; c < ChartSpec.cols; c++) {
+      if (c + 1 < ChartSpec.cols) border(c + 0.5, r.toDouble(), 0.02, 0.3);
+      if (r + 1 < ChartSpec.rows) border(c.toDouble(), r + 0.5, 0.3, 0.02);
+    }
+  }
+  return PatchSamples(rgb, noise, clipped,
+      borders: borders, edgeWidth: _edgeWidth(linearAt, pitch), pitch: pitch);
+}
+
+/// Mean distance between neighbouring patch centres, in pixels.
+double _pitch(ChartLocation loc) {
+  final c = loc.cornerCenters;
+  return (c[0].distanceTo(c[1]) +
+          c[2].distanceTo(c[3]) +
+          2 * (c[0].distanceTo(c[2]) + c[1].distanceTo(c[3]))) /
+      24;
+}
+
+/// Median 10-90 % width of the edges between dark patches and their white
+/// border, as a share of the pitch.
+double _edgeWidth(Vec3? Function(double, double) at, double pitch) {
+  final widths = <double>[];
+  for (final p in ChartSpec.patches.where((p) => p.lab[0] < 55)) {
+    for (final side in const [-1, 1]) {
+      const n = 60, from = 0.30, to = 0.50;
+      final v = <double>[];
+      for (var i = 0; i < n; i++) {
+        var s = 0.0;
+        for (var k = -3; k <= 3; k++) {
+          final x =
+              at(p.col + side * (from + (to - from) * i / (n - 1)), p.row + k / 12);
+          if (x == null) return 0;
+          s += x[1];
+        }
+        v.add(s);
+      }
+      final lo = v.first, hi = v.last;
+      if (hi < lo * 1.6) continue;
+      double cross(double share) {
+        final t = lo + share * (hi - lo);
+        final i = v.indexWhere((x) => x >= t);
+        return (i < 0 ? n - 1 : i) * (to - from) / (n - 1);
+      }
+
+      widths.add(cross(0.9) - cross(0.1));
+    }
+  }
+  if (widths.isEmpty) return 0;
+  widths.sort();
+  return widths[widths.length ~/ 2];
 }
 
 class _Blob {
@@ -144,10 +256,7 @@ class DetectionResult {
 DetectionResult detectChartCandidates(img.Image full, {int maxSide = 1400}) {
   final scale = math.min(1.0, maxSide / math.max(full.width, full.height));
   final im = scale < 1
-      ? img.copyResize(full,
-          width: (full.width * scale).round(),
-          height: (full.height * scale).round(),
-          interpolation: img.Interpolation.average)
+      ? shrink(full, (full.width * scale).round(), (full.height * scale).round())
       : full;
   final w = im.width, h = im.height;
   final src = im.getBytes(order: img.ChannelOrder.rgb);
@@ -205,6 +314,74 @@ DetectionResult detectChartCandidates(img.Image full, {int maxSide = 1400}) {
     }
   }
   return DetectionResult(candidates, merged.length);
+}
+
+/// Exact area average of an RGB image (8 or 16 bits) to a smaller size: each
+/// source pixel counts for the part of it that a destination pixel covers.
+img.Image shrink(img.Image src, int width, int height) {
+  final w = src.width, h = src.height;
+  assert(width <= w && height <= h);
+  if (src.numChannels != 3) src = src.convert(numChannels: 3);
+  final is16 = src.format == img.Format.uint16;
+  final out = img.Image(
+      width: width,
+      height: height,
+      format: is16 ? img.Format.uint16 : img.Format.uint8);
+  final List<int> a =
+      is16 ? src.buffer.asUint16List() : src.buffer.asUint8List();
+  final List<int> d =
+      is16 ? out.buffer.asUint16List() : out.buffer.asUint8List();
+  final kx = width / w, ky = height / h;
+  // Each source column goes to one or two destination columns.
+  final to = Int32List(w), part = Float32List(w);
+  for (var x = 0; x < w; x++) {
+    final i = math.min(width - 1, (x * kx).floor());
+    to[x] = i;
+    final end = (x + 1) * kx;
+    part[x] = end <= i + 1 || i + 1 >= width ? 1 : (i + 1 - x * kx) / kx;
+  }
+  final row = Float32List(width * 3 + 3), acc = Float32List(width * 3);
+  final norm = kx * ky;
+  void flush(int y) {
+    final o = y * width * 3;
+    for (var i = 0; i < width * 3; i++) {
+      d[o + i] = (acc[i] * norm + 0.5).toInt();
+    }
+    acc.fillRange(0, acc.length, 0);
+  }
+
+  var j = 0;
+  for (var y = 0; y < h; y++) {
+    row.fillRange(0, row.length, 0);
+    var o = y * w * 3;
+    for (var x = 0; x < w; x++, o += 3) {
+      final i = to[x] * 3;
+      final f = part[x], g = 1 - f;
+      row[i] += a[o] * f;
+      row[i + 1] += a[o + 1] * f;
+      row[i + 2] += a[o + 2] * f;
+      if (g > 0) {
+        row[i + 3] += a[o] * g;
+        row[i + 4] += a[o + 1] * g;
+        row[i + 5] += a[o + 2] * g;
+      }
+    }
+    final end = (y + 1) * ky;
+    final f = end <= j + 1 || j + 1 >= height ? 1.0 : (j + 1 - y * ky) / ky;
+    for (var i = 0; i < acc.length; i++) {
+      acc[i] += row[i] * f;
+    }
+    if (end >= j + 1 - 1e-9 && j + 1 < height) {
+      flush(j++);
+      if (f < 1) {
+        for (var i = 0; i < acc.length; i++) {
+          acc[i] = row[i] * (1 - f);
+        }
+      }
+    }
+  }
+  flush(j);
+  return out;
 }
 
 int _mini(int a, int b) => a < b ? a : b;
@@ -478,8 +655,12 @@ List<ChartLocation> _placements(List<_Node> nodes) {
         final ux = corners[1].x - corners[0].x, uy = corners[1].y - corners[0].y;
         final vx = corners[2].x - corners[0].x, vy = corners[2].y - corners[0].y;
         if (ux * vy - uy * vx <= 0) continue;
-        out.add(ChartLocation.fromCorners(
-            corners[0], corners[1], corners[2], corners[3]));
+        try {
+          out.add(ChartLocation.fromCorners(
+              corners[0], corners[1], corners[2], corners[3]));
+        } on StateError {
+          // Corners on one line: not a chart, try the next placement.
+        }
       }
     }
   }

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/engine.dart';
+import '../core/live_check.dart';
 import 'jobs.dart';
 
 /// Which profile corrects the open photo.
@@ -77,13 +78,31 @@ class AppState extends ChangeNotifier {
   ChartState chartState = ChartState.none;
   CorrectionSource source = CorrectionSource.profile;
 
-  /// Corner centres placed by hand so far (image pixels), in the order
-  /// patch 1, 7, 22, 28. Null when not placing corners.
-  List<math.Point<double>>? manual;
+  /// Corner patch centres being adjusted by hand (image pixels), in the
+  /// order patch 1, 7, 22, 28. Null when not adjusting.
+  List<math.Point<double>>? corners;
+
+  /// Visible part of the photo at full definition, when zoomed in closer
+  /// than the preview allows.
+  PhotoDetail? detail;
+  Timer? _detailTimer;
+  int _detailRun = 0;
+
+  /// Photos lined up for one correction (batch), or opened on the computer.
+  List<BatchItem> batch = [];
+  bool batchRunning = false;
+  bool _batchStop = false;
+
+  /// Photos sent by another app, for the screens to open.
+  final _incoming = StreamController<List<SharedPhoto>>.broadcast();
+  Stream<List<SharedPhoto>> get incoming => _incoming.stream;
 
   String? busy;
   int quality = 95;
   bool captureRaw = false;
+
+  /// Noise reduction of RAW photos, kept from one photo to the next.
+  NoiseSettings noise = NoiseSettings.auto;
   String? lastFolder; // computer: folder of the last photo opened
 
   /// Original shown while the Space key is held (Windows), and whether the
@@ -104,27 +123,20 @@ class AppState extends ChangeNotifier {
   final viewer = TransformationController();
   List<RecentPhoto> recents = [];
 
-  static const cornerHelp = [
-    'Touche le centre du patch 1 (bleu, coin haut gauche de la mire).',
-    'Touche le centre du patch 7 (jaune, coin haut droit).',
-    'Touche le centre du patch 22 (blanc, coin bas gauche).',
-    'Touche le centre du patch 28 (noir, coin bas droit).',
-  ];
-
   bool get canCapture => Platform.isAndroid;
   bool get idle => busy == null;
 
   ColorProfile? get usedProfile =>
       source == CorrectionSource.chart ? chartProfile : activeProfile;
 
-  /// A profile measured on a JPEG does not suit a RAW file, and the reverse.
-  bool kindMismatch(ColorProfile? p) {
-    final ph = photo;
-    if (ph == null || p == null) return false;
-    return p.sourceKind != (ph.isRaw ? 'raw' : 'jpeg');
-  }
+  /// Why [p] does not suit the open photo, null if it does.
+  String? mismatch(ColorProfile? p) => p == null ? null : photo?.mismatch(p);
+
+  /// Shown converted to sRGB.
+  static bool _wide(Photo ph) => ph.isRaw || ph.fromTiff;
 
   void _say(String text) => _messages.add(text);
+  void say(String text) => _say(text);
 
   void _set(void Function() change) {
     change();
@@ -134,7 +146,9 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     viewer.dispose();
+    _detailTimer?.cancel();
     _messages.close();
+    _incoming.close();
     super.dispose();
   }
 
@@ -168,6 +182,9 @@ class AppState extends ChangeNotifier {
         captureRaw = j['captureRaw'] as bool? ?? captureRaw;
         showGrid = j['showGrid'] as bool? ?? showGrid;
         lastFolder = j['lastFolder'] as String?;
+        if (j['noise'] is Map<String, dynamic>) {
+          noise = NoiseSettings.fromJson(j['noise'] as Map<String, dynamic>);
+        }
       }
     } catch (_) {}
     try {
@@ -191,6 +208,23 @@ class AppState extends ChangeNotifier {
       activeProfile = library.first.profile;
     }
     notifyListeners();
+    if (Platform.isAndroid) {
+      _camera.setMethodCallHandler(_viewfinder);
+      _media.setMethodCallHandler((call) async {
+        if (call.method == 'shared') _receive(call.arguments as List?);
+      });
+      try {
+        _receive(await _media.invokeListMethod<Map>('takeShared'));
+      } catch (_) {}
+    }
+  }
+
+  void _receive(List? items) {
+    final list = [
+      for (final m in items ?? const [])
+        SharedPhoto((m as Map)['uri'] as String, m['name'] as String?),
+    ];
+    if (list.isNotEmpty) _incoming.add(list);
   }
 
   // ------------------------------------------------------------ library
@@ -220,13 +254,17 @@ class AppState extends ChangeNotifier {
     library = list;
   }
 
-  /// Keeps a copy of a profile in the app (at most 30, newest kept).
+  /// Keeps a copy of a profile in the app.
   Future<void> _storeInLibrary(ColorProfile p) async {
     try {
       final dir = await _libraryDir();
       // One profile per photo: measuring the same photo again replaces it.
+      // A profile the user named stays.
       for (final old in library.where(
-        (sp) => p.sourceName != null && sp.profile.sourceName == p.sourceName,
+        (sp) =>
+            p.sourceName != null &&
+            sp.profile.name == null &&
+            sp.profile.sourceName == p.sourceName,
       )) {
         try {
           await File(old.path).delete();
@@ -237,12 +275,14 @@ class AppState extends ChangeNotifier {
       );
       await f.writeAsString(jsonEncode(p.withMix(CorrectionMix.full).toJson()));
       await _loadLibrary();
-      for (final old in library.skip(30)) {
+      // The 30 latest are kept, and every named one.
+      final unnamed = library.where((sp) => sp.profile.name == null);
+      for (final old in unnamed.skip(30).toList()) {
         try {
           await File(old.path).delete();
+          library.remove(old);
         } catch (_) {}
       }
-      if (library.length > 30) library = library.sublist(0, 30);
       notifyListeners();
     } catch (_) {}
   }
@@ -256,6 +296,32 @@ class AppState extends ChangeNotifier {
     await _rememberProfile(sp.profile);
     await _refreshCorrected();
   }
+
+  /// Gives a kept profile a name; an empty one brings back the date.
+  Future<void> renameStoredProfile(StoredProfile sp, String name) async {
+    final clean = name.trim();
+    final p = sp.profile.named(clean.isEmpty ? null : clean);
+    try {
+      await File(sp.path).writeAsString(jsonEncode(p.toJson()));
+    } catch (e) {
+      _say('Nom non enregistré : $e');
+      return;
+    }
+    await _loadLibrary();
+    if (activeProfile?.created == p.created) {
+      activeProfile = activeProfile!.named(p.name);
+      await _rememberProfile(activeProfile);
+    }
+    if (chartProfile?.created == p.created) {
+      chartProfile = chartProfile!.named(p.name);
+    }
+    notifyListeners();
+  }
+
+  /// The kept copy of a profile, if it is still there.
+  StoredProfile? storedOf(ColorProfile? p) => p == null
+      ? null
+      : library.where((sp) => sp.profile.created == p.created).firstOrNull;
 
   Future<void> deleteStoredProfile(StoredProfile sp) async {
     try {
@@ -283,6 +349,7 @@ class AppState extends ChangeNotifier {
           'captureRaw': captureRaw,
           'showGrid': showGrid,
           'lastFolder': ?lastFolder,
+          'noise': noise.toJson(),
         }),
       );
     } catch (_) {}
@@ -385,9 +452,60 @@ class AppState extends ChangeNotifier {
       _set(() => shownCorrected = null);
       return;
     }
-    final corrected = await displayJob(src, ph.space, p, ph.isRaw);
+    detail = null;
+    final corrected = await displayJob(src, ph.space, p, _wide(ph));
     final shown = await _toUiImage(corrected);
-    if (identical(ph, photo)) _set(() => shownCorrected = shown);
+    if (identical(ph, photo) && identical(p, usedProfile)) {
+      _set(() => shownCorrected = shown);
+      _requestDetail();
+    }
+  }
+
+  // ------------------------------------------------------------ zoom
+
+  /// Told by the photo view: the part on screen and how many screen pixels
+  /// one photo pixel takes.
+  void setVisible(math.Rectangle<double> r, double screenScale) {
+    if (_visible == r && _screenScale == screenScale) return;
+    _visible = r;
+    _screenScale = screenScale;
+    _requestDetail();
+  }
+
+  double _screenScale = 0;
+
+  /// Replaces the preview by the photo's own pixels where the user zoomed.
+  void _requestDetail() {
+    _detailTimer?.cancel();
+    final ph = photo, src = _previewSrc, v = _visible;
+    if (ph == null || src == null || v == null) return;
+    // Preview pixels are enough at this zoom.
+    if (_screenScale * ph.image.width < src.width * 1.15 ||
+        src.width == ph.image.width && !ph.isRaw) {
+      if (detail != null) {
+        scheduleMicrotask(() => _set(() => detail = null));
+      }
+      return;
+    }
+    _detailTimer = Timer(const Duration(milliseconds: 220), () async {
+      final run = ++_detailRun;
+      final x = v.left.floor().clamp(0, ph.image.width - 1);
+      final y = v.top.floor().clamp(0, ph.image.height - 1);
+      final w = math.min(v.width.ceil() + 1, ph.image.width - x);
+      final h = math.min(v.height.ceil() + 1, ph.image.height - y);
+      if (w < 2 || h < 2 || w * h > 9000000) return;
+      final p = usedProfile;
+      final part = ph.region(x, y, w, h);
+      final before = await displayJob(part, ph.space, null, _wide(ph));
+      final after = p == null
+          ? null
+          : await displayJob(part, ph.space, p, _wide(ph));
+      final a = await _toUiImage(before);
+      final b = after == null ? null : await _toUiImage(after);
+      if (run != _detailRun || !identical(ph, photo)) return;
+      if (!identical(p, usedProfile)) return;
+      _set(() => detail = PhotoDetail(math.Rectangle(x, y, w, h), a, b));
+    });
   }
 
   static String baseName(String name) {
@@ -397,23 +515,21 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ opening
 
-  /// Lets the user pick a JPEG or DNG. Returns true once it is open.
+  /// Lets the user pick a photo. Returns true once it is open.
   Future<bool> pickPhoto() async {
     // Android does not know every RAW MIME type: list all files there and
     // check the extension here.
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Ouvrir une photo JPEG ou RAW (DNG)',
+      dialogTitle: 'Ouvrir une photo (JPEG, TIFF ou RAW)',
       initialDirectory: Platform.isAndroid ? null : lastFolder,
       type: Platform.isAndroid ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isAndroid
-          ? null
-          : const ['jpg', 'jpeg', 'dng'],
+      allowedExtensions: Platform.isAndroid ? null : photoTypes,
     );
     if (files.isEmpty) return false;
     final file = files.first;
     final ext = file.name.toLowerCase().split('.').last;
-    if (!const ['jpg', 'jpeg', 'dng'].contains(ext)) {
-      _say('Formats acceptés : JPEG et DNG.');
+    if (!photoTypes.contains(ext)) {
+      _say('Formats acceptés : JPEG, TIFF et RAW (DNG, CR2).');
       return false;
     }
     final path = file.path;
@@ -425,21 +541,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> openPath(String path, {String? name}) {
-    if (path.startsWith('content://')) {
-      return _open(name ?? 'photo', () async {
-        final b = await _media.invokeMethod<Uint8List>('read', {'uri': path});
-        if (b == null) throw 'fichier illisible';
-        return b;
-      }, path: path);
-    }
-    return _open(
-      name ?? path.split(RegExp(r'[\\/]')).last,
-      () => File(path).readAsBytes(),
-      path: path,
-    );
+    final given = path.startsWith('content://')
+        ? 'photo'
+        : path.split(RegExp(r'[\\/]')).last;
+    return _open(name ?? given, () => _read(path), path: path);
   }
 
-  /// Photos of the phone (JPEG and DNG), newest first. Null when the user
+  /// Photos of the phone (JPEG, TIFF and RAW), newest first. Null when the user
   /// refused access to the photos.
   Future<List<MediaItem>?> listMedia() async {
     try {
@@ -463,8 +571,57 @@ class AppState extends ChangeNotifier {
         .catchError((_) => null),
   );
 
+  LiveCheck? _lastCheck;
+
+  /// The camera screen asks about the chart in its viewfinder.
+  Future<Map<String, Object>?> _viewfinder(MethodCall call) async {
+    if (call.method != 'check') throw MissingPluginException();
+    final a = call.arguments as Map;
+    final r = await viewfinderJob(
+      a['rgb'] as Uint8List,
+      a['width'] as int,
+      a['height'] as int,
+      _lastCheck,
+    );
+    _lastCheck = r;
+    if (r == null) return null;
+    return {
+      'corners': [
+        for (final c in r.corners) ...[c.x, c.y],
+      ],
+      'exposure': r.exposure,
+      'warnings': r.warnings,
+    };
+  }
+
+  /// Averages a burst into its first picture, then puts it in the gallery.
+  /// The first picture alone is kept if that fails.
+  Future<void> _finishBurst(String path, List<String> frames) async {
+    await _run('Fusion des ${frames.length + 1} photos…', () async {
+      try {
+        await mergeBurstJob(path, frames);
+      } catch (e) {
+        _say('Rafale non fusionnée : la première photo est gardée.');
+      }
+      for (final f in frames) {
+        await File(f).delete().catchError((_) => File(f));
+      }
+      try {
+        await _media.invokeMethod('save', {
+          'path': path,
+          'name': path.split('/').last,
+          'mime': 'image/x-adobe-dng',
+          'original': true,
+        });
+      } on PlatformException catch (e) {
+        _say('Original non copié dans la galerie : ${e.message}');
+      }
+    });
+  }
+
   /// Opens the phone's camera. Returns true once the new photo is open.
   Future<bool> capture() async {
+    _lastCheck = null;
     try {
       final r = await _camera.invokeMapMethod<String, dynamic>('capture', {
         'raw': captureRaw,
@@ -477,7 +634,10 @@ class AppState extends ChangeNotifier {
       }
       final note = r['note'] as String?;
       if (note != null) _say(note);
-      return await openPath(r['path'] as String);
+      final path = r['path'] as String;
+      final frames = (r['burst'] as List?)?.cast<String>() ?? const [];
+      if (frames.isNotEmpty) await _finishBurst(path, frames);
+      return await openPath(path);
     } on PlatformException catch (e) {
       _say(e.message ?? 'La prise de vue a échoué.');
       return false;
@@ -496,9 +656,9 @@ class AppState extends ChangeNotifier {
   }) async {
     final ok = await _run('Ouverture de $name…', () async {
       final bytes = await read();
-      final ph = await decodePhotoJob(bytes, name);
-      final preview = await previewJob(ph.image);
-      final display = ph.isRaw
+      final ph = await decodePhotoJob(bytes, name, noise);
+      final preview = await previewJob(ph);
+      final display = _wide(ph)
           ? await displayJob(preview, ph.space, null, true)
           : preview;
       final shown = await _toUiImage(display);
@@ -517,7 +677,9 @@ class AppState extends ChangeNotifier {
         chart = null;
         chartProfile = null;
         chartState = ChartState.searching;
-        manual = null;
+        corners = null;
+        detail = null;
+        _visible = null;
         source = CorrectionSource.profile;
         peekBefore = false;
         designating = false;
@@ -573,15 +735,91 @@ class AppState extends ChangeNotifier {
     await _refreshCorrected();
   }
 
-  void startManual() => _set(() {
-    designating = false;
-    zone = null;
-    manual = [];
-  });
-  void cancelManual() => _set(() => manual = null);
+  /// Shows the four handles, from the position found or, without one, in
+  /// the middle of the view.
+  void startCorners() {
+    final ph = photo;
+    if (ph == null) return;
+    var c = chart?.cornerCenters;
+    if (c == null) {
+      final v =
+          zone ??
+          _visible ??
+          math.Rectangle(
+            0.0,
+            0.0,
+            ph.image.width.toDouble(),
+            ph.image.height.toDouble(),
+          );
+      // The chart is twice as long as it is wide, between corner patches.
+      final cx = v.left + v.width / 2, cy = v.top + v.height / 2;
+      final hw = math.min(v.width * 0.33, v.height * 0.66), hh = hw / 2;
+      c = [
+        math.Point(cx - hw, cy - hh),
+        math.Point(cx + hw, cy - hh),
+        math.Point(cx - hw, cy + hh),
+        math.Point(cx + hw, cy + hh),
+      ];
+    }
+    _set(() {
+      designating = false;
+      zone = null;
+      corners = c;
+    });
+  }
+
+  void cancelCorners() => _set(() => corners = null);
+
+  void moveCorner(int i, math.Point<double> p) {
+    final c = corners, ph = photo;
+    if (c == null || ph == null) return;
+    final inside = math.Point(
+      p.x.clamp(0.0, ph.image.width - 1.0),
+      p.y.clamp(0.0, ph.image.height - 1.0),
+    );
+    _set(() => corners = [...c]..[i] = inside);
+  }
+
+  /// The handle let go settles on the centre of its patch.
+  void releaseCorner(int i) {
+    final c = corners, ph = photo;
+    if (c == null || ph == null) return;
+    // Pitch near this corner, from its two sides.
+    final (across, down) = (i ^ 1, i ^ 2);
+    final pitch = math.min(
+      c[i].distanceTo(c[across]) / 6,
+      c[i].distanceTo(c[down]) / 3,
+    );
+    moveCorner(i, snapToPatch(ph.pixels, c[i], pitch));
+  }
+
+  /// Turns the numbering by a quarter: the same four points, but patch 1 on
+  /// the next one.
+  void rotateCorners() {
+    final c = corners;
+    if (c == null) return;
+    _set(() => corners = [c[2], c[0], c[3], c[1]]);
+  }
+
+  Future<void> validateCorners() async {
+    final c = corners, ph = photo;
+    if (c == null || ph == null || !idle) return;
+    final m = await _run('Mesure de la mire…', () => measureManualJob(ph, c));
+    if (m == null || !identical(ph, photo)) return;
+    if ((m.profile.meanDeLeaveOneOut ?? 0) > 15) {
+      _say(
+        'Les couleurs ne correspondent pas à la mire : vérifie que la '
+        'poignée 1 est sur le bleu, ou touche « Pivoter ».',
+      );
+      return;
+    }
+    viewer.value = Matrix4.identity();
+    _set(() => corners = null);
+    await _useMeasurement(m);
+  }
 
   void startDesignate() => _set(() {
-    manual = null;
+    corners = null;
     zone = null;
     designating = true;
   });
@@ -590,7 +828,6 @@ class AppState extends ChangeNotifier {
     zone = null;
   });
   void setZone(math.Rectangle<double> r) => _set(() => zone = r);
-  void setVisible(math.Rectangle<double> r) => _visible = r;
 
   /// Searches the chart in the drawn zone, or in the part of the photo on
   /// screen when no zone was drawn.
@@ -631,25 +868,6 @@ class AppState extends ChangeNotifier {
     await _useMeasurement(m);
   }
 
-  Future<void> tapManual(math.Point<double> p) async {
-    final pts = manual;
-    final ph = photo;
-    if (pts == null || ph == null || !idle) return;
-    // A new list each time, so that the photo repaints the new point.
-    final corners = [...pts, p];
-    _set(() => manual = corners);
-    if (corners.length < 4) return;
-    _set(() => manual = null);
-    final m = await _run(
-      'Mesure de la mire…',
-      () => measureManualJob(ph, corners),
-    );
-    if (m != null) {
-      viewer.value = Matrix4.identity();
-      await _useMeasurement(m);
-    }
-  }
-
   void setSource(CorrectionSource s) {
     if (s == source) return;
     _set(() => source = s);
@@ -667,6 +885,34 @@ class AppState extends ChangeNotifier {
       return;
     }
     _refreshCorrected();
+  }
+
+  // ------------------------------------------------------------ noise
+
+  /// Develops the open RAW photo again with another noise reduction. The
+  /// chart and the profile do not change.
+  Future<void> setNoise(NoiseSettings n) async {
+    noise = n;
+    unawaited(_saveSettings());
+    final ph = photo;
+    if (ph == null || !ph.isRaw || ph.raw!.noise == n) {
+      notifyListeners();
+      return;
+    }
+    await _run('Réduction du bruit…', () async {
+      final next = await decodePhotoJob(ph.bytes, ph.name ?? 'photo', n);
+      final preview = await previewJob(next);
+      final shown = await _toUiImage(
+        await displayJob(preview, next.space, null, true),
+      );
+      if (!identical(ph, photo)) return;
+      _set(() {
+        photo = next;
+        _previewSrc = preview;
+        shownOriginal = shown;
+      });
+      await _refreshCorrected();
+    });
   }
 
   // ------------------------------------------------------------ profiles
@@ -712,6 +958,27 @@ class AppState extends ChangeNotifier {
     if (uri != null) _say('Profil enregistré.');
   }
 
+  /// The correction as a .cube table for photo and video editors.
+  Future<void> exportCube() async {
+    final p = usedProfile;
+    if (p == null) return;
+    if (p.sourceKind == 'raw') {
+      _say(
+        'Un profil RAW part des données du capteur, qu\'un autre logiciel '
+        'n\'affiche pas ainsi. Mesure la mire sur un JPEG pour un .cube.',
+      );
+      return;
+    }
+    final name = p.name ?? baseName(p.sourceName ?? 'profil');
+    final uri = await FilePicker.saveFile(
+      dialogTitle: 'Enregistrer la table .cube',
+      fileName: '${name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}.cube',
+      bytes: Uint8List.fromList(utf8.encode(profileToCube(p, name))),
+      mimeType: 'application/octet-stream',
+    );
+    if (uri != null) _say('Table .cube enregistrée (sRGB, 33 points).');
+  }
+
   void forgetProfile() {
     _set(() {
       activeProfile = null;
@@ -733,35 +1000,255 @@ class AppState extends ChangeNotifier {
   }
 
   String suggestedName(RawOutput? format) {
-    final tiff = format == RawOutput.tiff16AdobeRgb;
+    final tiff = _isTiffOut(format, photo?.fromTiff ?? false);
     return '${baseName(photo?.name ?? 'photo')}_calibree.${tiff ? 'tif' : 'jpg'}';
+  }
+
+  Future<Uint8List?> _corrected(RawOutput? fmt) {
+    final ph = photo!, p = usedProfile!, q = quality;
+    final raw = ph.raw;
+    return _run('Correction en pleine définition…', () async {
+      if (raw != null) return correctRawJob(raw, p, fmt!, q);
+      return correctInPlaceJob(ph.bytes, p, q);
+    });
+  }
+
+  /// JPEG and TIFF photos keep their format (no [format] for them).
+  static bool _isTiffOut(RawOutput? format, bool tiffPhoto) =>
+      format == RawOutput.tiff16AdobeRgb || format == null && tiffPhoto;
+
+  static String _mimeOf(bool tiff) => tiff ? 'image/tiff' : 'image/jpeg';
+
+  /// Android: writes bytes to Images / Calibration couleur, and opens the
+  /// share sheet on them if asked.
+  Future<void> _toGallery(
+    Uint8List bytes,
+    String name,
+    String mime, {
+    bool share = false,
+  }) async {
+    final dir = await getTemporaryDirectory();
+    final f = File(
+      '${dir.path}/export_${DateTime.now().microsecondsSinceEpoch}',
+    );
+    await f.writeAsBytes(bytes);
+    try {
+      await _media.invokeMethod('save', {
+        'path': f.path,
+        'name': name,
+        'mime': mime,
+        'share': share,
+      });
+    } finally {
+      await f.delete();
+    }
+  }
+
+  /// Android: sends the corrected photo, as a JPEG, to another app.
+  Future<void> sharePhoto() async {
+    final ph = photo;
+    if (ph == null || usedProfile == null || !idle) return;
+    final fmt = ph.isRaw ? RawOutput.jpegSrgb : null;
+    final out = await _corrected(fmt);
+    if (out == null) return;
+    try {
+      await _toGallery(
+        out,
+        suggestedName(fmt),
+        _mimeOf(_isTiffOut(fmt, ph.fromTiff)),
+        share: true,
+      );
+      _keepChartProfile();
+    } on PlatformException catch (e) {
+      _say('Partage impossible : ${e.message}');
+    }
+  }
+
+  /// The chart of this photo becomes the profile for the next ones.
+  void _keepChartProfile() {
+    final p = usedProfile;
+    if (source != CorrectionSource.chart || p == null) return;
+    _set(() => activeProfile = p);
+    unawaited(_rememberProfile(p));
+  }
+
+  // ------------------------------------------------------------ batch
+
+  static const photoTypes = ['jpg', 'jpeg', 'dng', 'cr2', 'tif', 'tiff'];
+  static bool isPhotoName(String name) =>
+      photoTypes.contains(name.toLowerCase().split('.').last);
+  static bool _isRawName(String name) =>
+      RegExp(r'\.(dng|cr2)$', caseSensitive: false).hasMatch(name);
+
+  /// Adds photos to the batch, once each. Returns how many were added.
+  int addToBatch(Iterable<(String path, String name)> photos) {
+    var added = 0, refused = 0;
+    final list = [...batch];
+    for (final (path, name) in photos) {
+      if (!isPhotoName(name)) {
+        refused++;
+        continue;
+      }
+      if (list.any((b) => b.path == path)) continue;
+      list.add(BatchItem(path, name, _isRawName(name)));
+      added++;
+    }
+    if (refused > 0) {
+      _say(
+        refused == 1
+            ? 'Un fichier ignoré : ce n\'est pas une photo prise en charge.'
+            : '$refused fichiers ignorés : ce ne sont pas des photos prises '
+                  'en charge.',
+      );
+    }
+    _set(() => batch = list);
+    return added;
+  }
+
+  void removeFromBatch(BatchItem b) {
+    if (!batchRunning) _set(() => batch = [...batch]..remove(b));
+  }
+
+  void clearBatch() {
+    if (!batchRunning) _set(() => batch = []);
+  }
+
+  Future<void> pickBatch() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Ajouter des photos',
+      initialDirectory: Platform.isAndroid ? null : lastFolder,
+      type: Platform.isAndroid ? FileType.any : FileType.custom,
+      allowedExtensions: Platform.isAndroid ? null : photoTypes,
+    );
+    addToBatch([
+      for (final f in files)
+        if (f.path != null) (f.path!, f.name),
+    ]);
+  }
+
+  Future<Uint8List> _read(String path) async {
+    if (!path.startsWith('content://')) return File(path).readAsBytes();
+    final b = await _media.invokeMethod<Uint8List>('read', {'uri': path});
+    if (b == null) throw 'fichier illisible';
+    return b;
+  }
+
+  final _batchThumbs = <String, Future<Uint8List?>>{};
+  Future<void> _thumbQueue = Future.value();
+
+  Future<Uint8List?> batchThumbnail(BatchItem b) {
+    if (b.path.startsWith('content://')) return thumbnail(b.path);
+    return _batchThumbs.putIfAbsent(b.path, () {
+      // One at a time, to leave the processor to the work in progress.
+      final next = _thumbQueue
+          .then<Uint8List?>((_) => thumbnailJob(b.path))
+          .catchError((_) => null);
+      _thumbQueue = next.then((_) {});
+      return next;
+    });
+  }
+
+  void stopBatch() => _batchStop = true;
+
+  /// Corrects every waiting photo of the batch with [p], one after the
+  /// other. The originals are not touched.
+  Future<void> runBatch(ColorProfile p, RawOutput format) async {
+    if (batchRunning || batch.isEmpty) return;
+    _batchStop = false;
+    _set(() {
+      batchRunning = true;
+      for (final b in batch) {
+        if (b.state != BatchState.done) b.reset();
+      }
+    });
+    var done = 0, failed = 0;
+    for (final b in [...batch]) {
+      if (_batchStop) break;
+      if (b.state == BatchState.done) continue;
+      if (p.sourceKind != (b.raw ? 'raw' : 'jpeg')) {
+        _set(
+          () => b.fail(
+            b.raw
+                ? 'RAW : le profil vient d\'un JPEG'
+                : '${b.kind} : le profil vient d\'un RAW',
+          ),
+        );
+        failed++;
+        continue;
+      }
+      _set(() => b.state = BatchState.running);
+      try {
+        final out = await correctFileJob(
+          await _read(b.path),
+          p,
+          format,
+          noise,
+          quality,
+        );
+        final fmt = b.raw ? format : null;
+        final tiff = _isTiffOut(fmt, b.kind == 'TIFF');
+        final ext = tiff ? 'tif' : 'jpg';
+        final name = '${baseName(b.name)}_calibree.$ext';
+        if (Platform.isAndroid) {
+          await _toGallery(out, name, _mimeOf(tiff));
+        } else {
+          await _writeBeside(b.path, name, out);
+        }
+        _set(() => b.state = BatchState.done);
+        done++;
+      } on PlatformException catch (e) {
+        _set(() => b.fail(e.message ?? 'échec'));
+        failed++;
+      } catch (e) {
+        _set(() => b.fail(e is FormatException ? e.message : '$e'));
+        failed++;
+      }
+    }
+    _set(() => batchRunning = false);
+    _say(
+      [
+        '$done ${done > 1 ? 'photos corrigées' : 'photo corrigée'}',
+        if (failed > 0) '$failed non traitée${failed > 1 ? 's' : ''}',
+        if (_batchStop) 'arrêté',
+      ].join(' · '),
+    );
+  }
+
+  /// Windows: in a "Calibrées" folder next to the original. An existing
+  /// file is never replaced.
+  static Future<void> _writeBeside(
+    String original,
+    String name,
+    Uint8List bytes,
+  ) async {
+    final sep = Platform.pathSeparator;
+    final dir = Directory('${File(original).parent.path}${sep}Calibrées');
+    await dir.create();
+    final dot = name.lastIndexOf('.');
+    var f = File('${dir.path}$sep$name');
+    for (var i = 2; await f.exists(); i++) {
+      f = File(
+        '${dir.path}$sep${name.substring(0, dot)} ($i)${name.substring(dot)}',
+      );
+    }
+    await f.writeAsBytes(bytes);
   }
 
   /// Corrects the photo at full definition and asks where to save it.
   Future<bool> savePhoto(RawOutput? format) async {
     final ph = photo, p = usedProfile;
     if (ph == null || p == null) return false;
-    final q = quality;
-    final raw = ph.raw;
-    final fmt = raw == null ? null : (format ?? RawOutput.tiff16AdobeRgb);
-    final out = await _run('Correction en pleine définition…', () async {
-      if (raw != null) return correctRawJob(raw, p, fmt!, q);
-      return correctJpegJob(ph.bytes, p, q);
-    });
+    final fmt = ph.isRaw ? (format ?? RawOutput.tiff16AdobeRgb) : null;
+    final out = await _corrected(fmt);
     if (out == null) return false;
-    final tiff = fmt == RawOutput.tiff16AdobeRgb;
     final uri = await FilePicker.saveFile(
       dialogTitle: 'Enregistrer la photo corrigée',
       fileName: suggestedName(fmt),
       bytes: out,
-      mimeType: tiff ? 'image/tiff' : 'image/jpeg',
+      mimeType: _mimeOf(_isTiffOut(fmt, ph.fromTiff)),
     );
     if (uri == null) return false;
-    // The chart of this photo becomes the profile for the next ones.
-    if (source == CorrectionSource.chart) {
-      _set(() => activeProfile = p);
-      unawaited(_rememberProfile(p));
-    }
+    _keepChartProfile();
     final path = photoPath;
     if (path != null) {
       unawaited(
@@ -770,6 +1257,47 @@ class AppState extends ChangeNotifier {
     }
     _say('Photo enregistrée.');
     return true;
+  }
+}
+
+/// Pixels of the photo at full definition, over the preview.
+class PhotoDetail {
+  final math.Rectangle<int> area; // photo pixels
+  final ui.Image before;
+  final ui.Image? after;
+  PhotoDetail(this.area, this.before, this.after);
+}
+
+/// A photo sent by another app.
+class SharedPhoto {
+  final String uri;
+  final String? name;
+  SharedPhoto(this.uri, this.name);
+}
+
+enum BatchState { waiting, running, done, failed }
+
+/// One photo of a batch.
+class BatchItem {
+  final String path, name;
+  final bool raw;
+  String get kind => raw
+      ? 'RAW'
+      : RegExp(r'\.tiff?$', caseSensitive: false).hasMatch(name)
+      ? 'TIFF'
+      : 'JPEG';
+  BatchState state = BatchState.waiting;
+  String? error;
+  BatchItem(this.path, this.name, this.raw);
+
+  void reset() {
+    state = BatchState.waiting;
+    error = null;
+  }
+
+  void fail(String why) {
+    state = BatchState.failed;
+    error = why;
   }
 }
 
@@ -795,8 +1323,8 @@ class MediaItem {
     return MediaItem(
       m['uri'] as String,
       name,
-      (m['mime'] as String? ?? '').contains('dng') ||
-          name.toLowerCase().endsWith('.dng'),
+      RegExp('dng|cr2').hasMatch(m['mime'] as String? ?? '') ||
+          RegExp(r'\.(dng|cr2)$', caseSensitive: false).hasMatch(name),
       DateTime.fromMillisecondsSinceEpoch(taken > 0 ? taken : modified * 1000),
     );
   }

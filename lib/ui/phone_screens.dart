@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -5,15 +6,55 @@ import 'package:material_ui/material_ui.dart';
 import '../core/engine.dart';
 import '../version.dart';
 import 'app_state.dart';
+import 'batch_screen.dart';
 import 'compare_view.dart';
 import 'gallery_screen.dart';
+import 'noise_screen.dart';
 import 'parts.dart';
+import 'tools.dart';
 
 /// Phone layout, first screen: the active profile, recent photos, and the
 /// two ways to start, within reach of the thumb.
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   final AppState state;
   const HomeScreen({super.key, required this.state});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  AppState get state => widget.state;
+  late final StreamSubscription<List<SharedPhoto>> _shared;
+
+  @override
+  void initState() {
+    super.initState();
+    _shared = state.incoming.listen(_receive);
+  }
+
+  @override
+  void dispose() {
+    _shared.cancel();
+    super.dispose();
+  }
+
+  /// Photos sent by another app: one opens, several make a batch.
+  Future<void> _receive(List<SharedPhoto> photos) async {
+    if (!mounted || state.batchRunning) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (photos.length == 1) {
+      await _go(
+        context,
+        () => state.openPath(photos.first.uri, name: photos.first.name),
+      );
+      return;
+    }
+    state
+      ..clearBatch()
+      ..addToBatch([for (final p in photos) (p.uri, p.name ?? 'photo.jpg')]);
+    await BatchScreen.open(context, state);
+  }
 
   /// On Android, the phone's photos newest first; elsewhere the file dialog.
   Future<bool> _pick(BuildContext context) async {
@@ -80,7 +121,9 @@ class HomeScreen extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 12),
-                            Text(t, style: theme.textTheme.bodyLarge),
+                            Expanded(
+                              child: Text(t, style: theme.textTheme.bodyLarge),
+                            ),
                           ],
                         ),
                       ),
@@ -154,11 +197,22 @@ class HomeScreen extends StatelessWidget {
                       _BigButton(
                         icon: Icons.photo_library_outlined,
                         title: 'Ouvrir une photo',
-                        subtitle: 'JPEG ou DNG',
+                        subtitle: 'JPEG, TIFF ou RAW',
                         filled: !state.canCapture,
                         onPressed: state.idle
                             ? () => _go(context, () => _pick(context))
                             : null,
+                      ),
+                      const SizedBox(height: 4),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: state.idle
+                            ? () => BatchScreen.open(context, state)
+                            : null,
+                        icon: const Icon(Icons.photo_library),
+                        label: const Text('Corriger plusieurs photos'),
                       ),
                     ],
                   ),
@@ -388,7 +442,7 @@ class PhotoScreen extends StatelessWidget {
           return const Scaffold(body: SizedBox());
         }
         final theme = Theme.of(context);
-        final placing = state.manual != null;
+        final placing = state.corners != null;
         final used = state.usedProfile;
         return Scaffold(
           appBar: AppBar(
@@ -402,21 +456,19 @@ class PhotoScreen extends StatelessWidget {
                   style: theme.textTheme.titleMedium,
                 ),
                 Text(
-                  '${ph.isRaw ? 'RAW' : 'JPEG'} · ${ph.image.width} × ${ph.image.height}',
+                  '${ph.kind} · ${ph.image.width} × ${ph.image.height}',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
             ),
             actions: [
-              if (state.chart != null)
+              if (Platform.isAndroid)
                 IconButton(
-                  tooltip: state.showGrid
-                      ? 'Masquer les carrés de la mire'
-                      : 'Afficher les carrés de la mire',
-                  isSelected: state.showGrid,
-                  icon: const Icon(Icons.grid_off),
-                  selectedIcon: const Icon(Icons.grid_on),
-                  onPressed: state.toggleGrid,
+                  tooltip: 'Partager',
+                  icon: const Icon(Icons.share_outlined),
+                  onPressed: used != null && state.idle && !placing
+                      ? state.sharePhoto
+                      : null,
                 ),
               PopupMenuButton<String>(
                 tooltip: 'Options',
@@ -457,8 +509,10 @@ class PhotoScreen extends StatelessWidget {
                     fullWidth: ph.image.width,
                     fullHeight: ph.image.height,
                     chart: placing || !state.showGrid ? null : state.chart,
-                    manualPoints: state.manual,
-                    onPlace: state.tapManual,
+                    corners: state.corners,
+                    onCorner: state.moveCorner,
+                    onCornerEnd: state.releaseCorner,
+                    detail: state.detail,
                     onZone: state.designating ? state.setZone : null,
                     zone: state.designating ? state.zone : null,
                     onVisible: state.setVisible,
@@ -468,7 +522,7 @@ class PhotoScreen extends StatelessWidget {
               SafeArea(
                 top: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                   child: placing
                       ? _placing(context)
                       : state.designating
@@ -524,7 +578,7 @@ class PhotoScreen extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
                 ),
-                onPressed: idle ? state.startManual : null,
+                onPressed: idle ? state.startCorners : null,
                 child: const Text('Placer les 4 coins'),
               ),
             ),
@@ -535,145 +589,176 @@ class PhotoScreen extends StatelessWidget {
   }
 
   Widget _placing(BuildContext context) {
-    final n = state.manual!.length;
+    final idle = state.idle;
+    ButtonStyle tall(double h) => OutlinedButton.styleFrom(
+      minimumSize: Size.fromHeight(h),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Coin ${n + 1} sur 4',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 4),
-        Text(AppState.cornerHelp[n.clamp(0, 3)]),
+        Text('Ajuster la mire', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 4),
         Text(
-          'Pince pour zoomer si besoin.',
-          style: Theme.of(context).textTheme.bodySmall,
+          state.busy ??
+              'Glisse les poignées sur les cases 1 (bleu), 7 (jaune), '
+                  '22 (blanc) et 28 (noir). Chacune se cale sur le centre '
+                  'de sa case.',
         ),
         const SizedBox(height: 12),
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(48),
-          ),
-          onPressed: state.cancelManual,
-          child: const Text('Annuler'),
+        Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: OutlinedButton(
+                style: tall(48),
+                onPressed: idle ? state.startDesignate : null,
+                child: const Text('Chercher dans une zone'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: OutlinedButton.icon(
+                style: tall(48),
+                onPressed: idle ? state.rotateCorners : null,
+                icon: const Icon(Icons.rotate_right, size: 20),
+                label: const Text('Pivoter'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                style: tall(52),
+                onPressed: idle ? state.cancelCorners : null,
+                child: const Text('Annuler'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                ),
+                onPressed: idle ? state.validateCorners : null,
+                child: const Text('Valider'),
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
 
   Widget _panel(BuildContext context) {
-    final theme = Theme.of(context);
     final used = state.usedProfile;
     final idle = state.idle;
+    final raw = state.photo!.isRaw;
+    final mix = used?.mix ?? CorrectionMix.full;
+    final ready = idle && used != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (state.busy != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(state.busy!, style: theme.textTheme.bodyMedium),
-          ),
-        Text(
-          'CORRIGER AVEC',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-            letterSpacing: 0.6,
-          ),
-        ),
-        const SizedBox(height: 6),
-        SourceCards(state: state),
-        const SizedBox(height: 16),
+        SourceSwitch(state: state),
+        StatusLine(state: state),
         Row(
           children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                ),
-                onPressed: idle && used != null ? () => _dose(context) : null,
-                icon: const Icon(Icons.tune),
-                label: const Text('Doser'),
-              ),
+            ToolButton(
+              icon: Icons.palette_outlined,
+              label: 'Couleur',
+              changed: mix.hue != 1 || mix.saturation != 1,
+              onPressed: ready
+                  ? () => showToolSheet(
+                      context,
+                      state,
+                      title: 'Couleur',
+                      help:
+                          'Part de la correction des couleurs à appliquer. '
+                          '0 % garde celles de l\'original.',
+                      onReset: () => state.setMix(
+                        CorrectionMix(
+                          lightness: state.usedProfile!.mix.lightness,
+                        ),
+                      ),
+                      child: ColorControls(state: state),
+                    )
+                  : null,
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  textStyle: const TextStyle(fontSize: 14),
-                ),
-                onPressed: idle && used != null ? state.exportProfile : null,
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('Exporter le profil'),
-              ),
+            ToolButton(
+              icon: Icons.light_mode_outlined,
+              label: 'Lumière',
+              changed: mix.lightness != 1,
+              onPressed: ready
+                  ? () => showToolSheet(
+                      context,
+                      state,
+                      title: 'Lumière',
+                      help:
+                          'Part de la correction d\'exposition et de '
+                          'contraste. 0 % garde la luminosité de l\'original.',
+                      onReset: () => state.setMix(
+                        CorrectionMix(
+                          hue: state.usedProfile!.mix.hue,
+                          saturation: state.usedProfile!.mix.saturation,
+                        ),
+                      ),
+                      child: LightControls(state: state),
+                    )
+                  : null,
+            ),
+            ToolButton(
+              icon: Icons.grain,
+              label: 'Bruit',
+              changed: raw && !state.noise.isAuto,
+              onPressed: idle
+                  ? () => raw
+                        ? NoiseScreen.open(context, state)
+                        : state.say(
+                            'Le bruit se réduit sur les photos RAW : '
+                            'l\'appareil l\'a déjà fait sur une photo développée.',
+                          )
+                  : null,
+            ),
+            ToolButton(
+              icon: Icons.grid_on,
+              label: 'Mire',
+              onPressed: idle ? () => showChartSheet(context, state) : null,
             ),
           ],
         ),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-          onPressed: idle && used != null ? () => _save(context) : null,
-          icon: const Icon(Icons.download),
-          label: const Text('Enregistrer la photo'),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(100, 52)),
+              onPressed: idle ? () => _batch(context) : null,
+              icon: const Icon(Icons.photo_library_outlined),
+              label: const Text('Lot'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                ),
+                onPressed: ready ? () => _save(context) : null,
+                icon: const Icon(Icons.download),
+                label: const Text('Enregistrer'),
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
 
-  void _dose(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      barrierColor: Colors.black26,
-      builder: (context) => ListenableBuilder(
-        listenable: state,
-        builder: (context, _) {
-          final p = state.usedProfile;
-          if (p == null) return const SizedBox();
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Doser la correction',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: p.mix.isFull
-                            ? null
-                            : () => state.setMix(CorrectionMix.full),
-                        child: const Text('Réinitialiser'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  MixControls(mix: p.mix, onChanged: state.setMix),
-                  const SizedBox(height: 8),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(52),
-                    ),
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('Terminé'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
+  /// Other photos with the correction on screen.
+  Future<void> _batch(BuildContext context) => BatchScreen.open(context, state);
 
   Future<void> _save(BuildContext context) async {
     final ph = state.photo;
@@ -775,7 +860,7 @@ class _SaveSheetState extends State<SaveSheet> {
               ),
             ] else
               Text(
-                'JPEG, qualité ${widget.state.quality}, dans l\'espace '
+                '${ph.fromTiff ? 'TIFF ${ph.deep == null ? 8 : 16} bits' : 'JPEG, qualité ${widget.state.quality}'}, dans l\'espace '
                 'couleur de l\'original (≈ ${widget.state.estimatedSizeMb(null).round()} Mo).',
               ),
             const SizedBox(height: 8),

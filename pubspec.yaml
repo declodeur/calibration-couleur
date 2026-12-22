@@ -38,6 +38,7 @@ dependencies:
   image: ^4.13.1
   file_picker: ^13.6.3
   path_provider: ^2.1.7
+  desktop_drop: ^0.8.0
 
 dev_dependencies:
   flutter_test:

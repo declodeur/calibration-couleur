@@ -156,6 +156,11 @@ img.Image toStoredOrientation(img.Image upright, int orientation) {
   }
 }
 
+/// The reverse: turns pixels as stored in a file upright.
+img.Image fromStoredOrientation(img.Image stored, int orientation) =>
+    toStoredOrientation(
+        stored, switch (orientation) { 6 => 8, 8 => 6, final o => o });
+
 /// Encodes [upright] pixels and puts back all metadata of [original].
 Uint8List encodeJpegLike(img.Image upright, Uint8List original,
     {int quality = 95}) {

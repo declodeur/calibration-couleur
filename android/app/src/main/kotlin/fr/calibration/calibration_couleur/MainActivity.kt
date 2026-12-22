@@ -2,16 +2,21 @@ package fr.calibration.calibration_couleur
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Size
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executors
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,10 +28,18 @@ class MainActivity : FlutterActivity() {
         private const val CAPTURE_REQUEST = 7301
         private const val MEDIA_CHANNEL = "calibration_couleur/media"
         private const val MEDIA_PERMISSION_REQUEST = 7302
+
+        /** For the camera screen, to look for the chart with the Dart code. */
+        var camera: MethodChannel? = null
+            private set
     }
 
     private var pending: MethodChannel.Result? = null
     private var pendingList: MethodChannel.Result? = null
+    private var media: MethodChannel? = null
+
+    /** Photos sent by another app, until the interface asks for them. */
+    private var shared: List<Map<String, String?>> = emptyList()
     private val io = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
 
@@ -53,7 +66,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** JPEG and DNG photos, most recent first (at most 600). */
+    /** JPEG, TIFF and RAW photos, most recent first (at most 600). */
     private fun listMedia(): List<Map<String, Any?>> {
         val collection = if (Build.VERSION.SDK_INT >= 29)
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -65,8 +78,9 @@ class MainActivity : FlutterActivity() {
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_MODIFIED,
         )
-        val selection = "${MediaStore.Images.Media.MIME_TYPE} IN ('image/jpeg', 'image/x-adobe-dng') " +
-            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.dng'"
+        val selection = "${MediaStore.Images.Media.MIME_TYPE} IN ('image/jpeg', 'image/tiff', 'image/x-adobe-dng', 'image/x-canon-cr2') " +
+            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.dng' " +
+            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.cr2'"
         val out = mutableListOf<Map<String, Any?>>()
         contentResolver.query(
             collection, projection, selection, null,
@@ -106,9 +120,80 @@ class MainActivity : FlutterActivity() {
         return out.toByteArray()
     }
 
+    private fun displayName(uri: Uri): String? =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+
+    /** Photos in an intent: "Partager" or "Ouvrir avec" from another app. */
+    @Suppress("DEPRECATION")
+    private fun readShared(intent: Intent?): List<Map<String, String?>> {
+        intent ?: return emptyList()
+        // Started again from the recent apps: already handled.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return emptyList()
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            else -> emptyList()
+        }
+        return uris.filter { it.scheme == "content" }.map {
+            mapOf("uri" to it.toString(), "name" to (try { displayName(it) } catch (_: Exception) { null }))
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) shared = readShared(intent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val items = readShared(intent)
+        if (items.isNotEmpty()) media?.invokeMethod("shared", items)
+    }
+
+    /** Copies a finished photo to Images / Calibration couleur. */
+    private fun saveToGallery(path: String, name: String, mime: String, original: Boolean): Uri {
+        if (Build.VERSION.SDK_INT < 29) {
+            throw IllegalStateException("Android 10 ou plus récent est nécessaire.")
+        }
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = contentResolver.insert(collection, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,
+                (if (original) Environment.DIRECTORY_DCIM else Environment.DIRECTORY_PICTURES) +
+                    "/Calibration couleur")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }) ?: throw IllegalStateException("La galerie refuse la photo.")
+        try {
+            val out = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("La galerie refuse la photo.")
+            out.use { o -> File(path).inputStream().use { it.copyTo(o) } }
+            contentResolver.update(uri,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw e
+        }
+        return uri
+    }
+
+    private fun share(uri: Uri, mime: String) {
+        startActivity(Intent.createChooser(
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, "Partager la photo"))
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val cameraChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        camera = cameraChannel
+        cameraChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "capture" -> {
                     if (pending != null) {
@@ -126,7 +211,9 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL).setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
+        media = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "list" -> {
                     if (hasMediaAccess()) {
@@ -152,9 +239,31 @@ class MainActivity : FlutterActivity() {
                         contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     }
                 }
+                "takeShared" -> {
+                    result.success(shared)
+                    shared = emptyList()
+                }
+                "save" -> {
+                    val path = call.argument<String>("path")!!
+                    val name = call.argument<String>("name")!!
+                    val mime = call.argument<String>("mime")!!
+                    val send = call.argument<Boolean>("share") ?: false
+                    val original = call.argument<Boolean>("original") ?: false
+                    background(result) {
+                        val uri = saveToGallery(path, name, mime, original)
+                        if (send) main.post { share(uri, mime) }
+                        uri.toString()
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        camera = null
+        media = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, grants: IntArray) {
@@ -180,6 +289,7 @@ class MainActivity : FlutterActivity() {
                     "path" to path,
                     "raw" to data.getBooleanExtra(CameraActivity.RESULT_RAW, false),
                     "note" to data.getStringExtra(CameraActivity.RESULT_NOTE),
+                    "burst" to data.getStringArrayListExtra(CameraActivity.RESULT_BURST),
                 )
             )
             error != null -> result.error("camera", error, null)
