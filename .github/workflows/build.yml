@@ -47,6 +47,10 @@ jobs:
       - env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: flutter build apk --release --dart-define=APP_VERSION=0.1.${{ github.run_number }} --build-name=0.1.${{ github.run_number }} --build-number=${{ github.run_number }}
+      - name: Certificate of the APK
+        run: |
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" \
+            verify --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: calibration-couleur-android
