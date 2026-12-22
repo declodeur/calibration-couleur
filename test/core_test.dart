@@ -322,6 +322,22 @@ void main() {
     });
   });
 
+  test('Coin placé à la main : calé sur le centre de la case', () {
+    final im = img.Image(width: 400, height: 300)
+      ..clear(img.ColorRgb8(240, 240, 238));
+    img.fillRect(
+      im,
+      x1: 100,
+      y1: 90,
+      x2: 160,
+      y2: 150,
+      color: img.ColorRgb8(30, 50, 160),
+    );
+    final p = snapToPatch(PixelSource.image(im), const math.Point(118.0, 132.0), 70);
+    expect(p.x, closeTo(130, 2.5));
+    expect(p.y, closeTo(120, 2.5));
+  });
+
   test('Points alignés : pas de plantage de la recherche', () {
     expect(
         () => ChartLocation.fromCorners(const math.Point(0, 0),

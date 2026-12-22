@@ -6,10 +6,11 @@ import 'app_state.dart';
 import 'parts.dart';
 
 /// The phone's JPEG and DNG photos, most recent first. Returns true once a
-/// photo is open.
+/// photo is open, or with [multiple] the list of the photos ticked.
 class GalleryScreen extends StatefulWidget {
   final AppState state;
-  const GalleryScreen({super.key, required this.state});
+  final bool multiple;
+  const GalleryScreen({super.key, required this.state, this.multiple = false});
 
   @override
   State<GalleryScreen> createState() => _GalleryScreenState();
@@ -17,6 +18,17 @@ class GalleryScreen extends StatefulWidget {
 
 class _GalleryScreenState extends State<GalleryScreen> {
   late final Future<List<MediaItem>?> _items = widget.state.listMedia();
+
+  final _picked = <MediaItem>[];
+
+  void _toggle(MediaItem m) =>
+      setState(() => _picked.remove(m) ? null : _picked.add(m));
+
+  Future<void> _files() async {
+    if (!widget.multiple) return _open(widget.state.pickPhoto);
+    await widget.state.pickBatch();
+    if (mounted) Navigator.pop(context, _picked);
+  }
 
   Future<void> _open(Future<bool> Function() open) async {
     final ok = await open();
@@ -28,16 +40,29 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final s = widget.state;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Ouvrir une photo'),
+        title: Text(
+          !widget.multiple
+              ? 'Ouvrir une photo'
+              : _picked.isEmpty
+              ? 'Choisir des photos'
+              : '${_picked.length} choisie${_picked.length > 1 ? 's' : ''}',
+        ),
         actions: [
           TextButton.icon(
-            onPressed: () => _open(s.pickPhoto),
+            onPressed: _files,
             icon: const Icon(Icons.folder_open),
             label: const Text('Fichiers'),
           ),
           const SizedBox(width: 8),
         ],
       ),
+      floatingActionButton: _picked.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => Navigator.pop(context, _picked),
+              icon: const Icon(Icons.check),
+              label: const Text('Ajouter'),
+            ),
       body: ListenableBuilder(
         listenable: s,
         builder: (context, child) => Column(
@@ -71,7 +96,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ),
                       const SizedBox(height: 16),
                       FilledButton.icon(
-                        onPressed: () => _open(s.pickPhoto),
+                        onPressed: _files,
                         icon: const Icon(Icons.folder_open),
                         label: const Text('Parcourir les fichiers'),
                       ),
@@ -90,11 +115,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
               itemCount: items.length,
               itemBuilder: (context, i) {
                 final m = items[i];
+                final picked = _picked.contains(m);
                 return Semantics(
                   button: true,
+                  selected: widget.multiple ? picked : null,
                   label: '${m.name}, ${frenchDate(m.date)}',
                   child: InkWell(
-                    onTap: s.idle
+                    onTap: widget.multiple
+                        ? () => _toggle(m)
+                        : s.idle
                         ? () => _open(() => s.openPath(m.uri, name: m.name))
                         : null,
                     child: Stack(
@@ -119,6 +148,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             right: 4,
                             top: 4,
                             child: KindBadge(raw: true),
+                          ),
+                        if (picked)
+                          ColoredBox(
+                            color: Colors.black45,
+                            child: Icon(
+                              Icons.check_circle,
+                              size: 36,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
                           ),
                       ],
                     ),

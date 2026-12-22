@@ -1,14 +1,20 @@
+import 'dart:math' as math;
+
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/engine.dart';
 import '../version.dart';
 import 'app_state.dart';
+import 'batch_screen.dart';
 import 'compare_view.dart';
+import 'noise_screen.dart';
 import 'parts.dart';
+import 'tools.dart';
 
-/// Windows layout: the photo takes the window, a panel on the right walks
-/// through the four steps.
+/// Windows layout: the photo and the strip of open photos, with the settings
+/// in a panel on the right.
 class DesktopScreen extends StatefulWidget {
   final AppState state;
   const DesktopScreen({super.key, required this.state});
@@ -19,6 +25,62 @@ class DesktopScreen extends StatefulWidget {
 
 class _DesktopScreenState extends State<DesktopScreen> {
   RawOutput _format = RawOutput.tiff16AdobeRgb;
+  bool _dropping = false;
+  Size _stageSize = Size.zero;
+
+  /// Photos dropped on the window: they join the strip, and the first new
+  /// one opens.
+  void _drop(DropDoneDetails d) {
+    setState(() => _dropping = false);
+    final photos = [
+      for (final f in d.files) (f.path, f.path.split(RegExp(r'[\\/]')).last),
+    ];
+    if (photos.isEmpty || s.batchRunning) return;
+    if (s.addToBatch(photos) == 0) return;
+    final first = photos.firstWhere((p) => AppState.isPhotoName(p.$2));
+    if (s.idle) s.openPath(first.$1);
+  }
+
+  Future<void> _pick() async {
+    if (!await s.pickPhoto()) return;
+    final path = s.photoPath;
+    if (path != null) s.addToBatch([(path, s.photo!.name ?? path)]);
+  }
+
+  /// One photo pixel for one screen pixel, or back to the whole photo.
+  void _toggleFullSize() {
+    final ph = s.photo;
+    if (ph == null || _stageSize.isEmpty) return;
+    if (s.viewer.value.getMaxScaleOnAxis() > 1.01) {
+      s.viewer.value = Matrix4.identity();
+      return;
+    }
+    final fit = math.min(
+      _stageSize.width / ph.image.width,
+      _stageSize.height / ph.image.height,
+    );
+    final k = 1 / (fit * MediaQuery.devicePixelRatioOf(context));
+    if (k <= 1) return;
+    // On the chart if there is one, else on the middle.
+    var at = _stageSize.center(Offset.zero);
+    final c = s.chart?.cornerCenters;
+    if (c != null) {
+      double mean(num Function(math.Point<double>) f) =>
+          c.map(f).reduce((a, b) => a + b) / 4;
+      at += Offset(
+        (mean((p) => p.x) - ph.image.width / 2) * fit,
+        (mean((p) => p.y) - ph.image.height / 2) * fit,
+      );
+    }
+    s.viewer.value = Matrix4.identity()
+      ..translateByDouble(
+        _stageSize.width / 2 - at.dx * k,
+        _stageSize.height / 2 - at.dy * k,
+        0,
+        1,
+      )
+      ..scaleByDouble(k, k, 1, 1);
+  }
 
   AppState get s => widget.state;
 
@@ -29,7 +91,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): () {
-          if (s.idle) s.pickPhoto();
+          if (s.idle) _pick();
         },
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
           if (_canSave) s.savePhoto(_format);
@@ -37,8 +99,10 @@ class _DesktopScreenState extends State<DesktopScreen> {
         const SingleActivator(LogicalKeyboardKey.keyG): () {
           if (s.chart != null) s.toggleGrid();
         },
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true):
+            _toggleFullSize,
         const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (s.manual != null) s.cancelManual();
+          if (s.corners != null) s.cancelCorners();
           if (s.designating) s.cancelDesignate();
         },
       },
@@ -68,7 +132,35 @@ class _DesktopScreenState extends State<DesktopScreen> {
                 Expanded(
                   child: Row(
                     children: [
-                      Expanded(child: _stage(context)),
+                      Expanded(
+                        child: DropTarget(
+                          onDragEntered: (_) =>
+                              setState(() => _dropping = true),
+                          onDragExited: (_) =>
+                              setState(() => _dropping = false),
+                          onDragDone: _drop,
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    LayoutBuilder(
+                                      builder: (context, box) {
+                                        _stageSize = box.biggest;
+                                        return _stage(context);
+                                      },
+                                    ),
+                                    if (_dropping) _dropHint(context),
+                                  ],
+                                ),
+                              ),
+                              if (s.photo != null || s.batch.isNotEmpty)
+                                _strip(context),
+                            ],
+                          ),
+                        ),
+                      ),
                       const VerticalDivider(width: 1),
                       SizedBox(width: 360, child: _panel(context)),
                     ],
@@ -130,6 +222,20 @@ class _DesktopScreenState extends State<DesktopScreen> {
               onPressed: s.toggleGrid,
             ),
           ],
+          if (ph != null) ...[
+            const SizedBox(width: 8),
+            ListenableBuilder(
+              listenable: s.viewer,
+              builder: (_, _) => OutlinedButton(
+                onPressed: _toggleFullSize,
+                child: Text(
+                  s.viewer.value.getMaxScaleOnAxis() > 1.01
+                      ? 'Photo entière'
+                      : '100 %',
+                ),
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           PopupMenuButton<String>(
             tooltip: 'Options',
@@ -143,6 +249,108 @@ class _DesktopScreenState extends State<DesktopScreen> {
                 child: const Text('Oublier le profil actif'),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dropHint(BuildContext context) => IgnorePointer(
+    child: Container(
+      margin: const EdgeInsets.all(12),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.primary,
+          width: 3,
+        ),
+      ),
+      child: const Text(
+        'Dépose tes photos ici',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 20,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    ),
+  );
+
+  /// The photos of this session, to go from one to the other and to correct
+  /// them together.
+  Widget _strip(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      height: 92,
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: scheme.outlineVariant)),
+      ),
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        children: [
+          for (final b in s.batch)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Tooltip(
+                message: b.error == null ? b.name : '${b.name}\n${b.error}',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: s.idle && !s.batchRunning && b.path != s.photoPath
+                      ? () => s.openPath(b.path)
+                      : null,
+                  child: Container(
+                    width: 68,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        width: 3,
+                        color: b.path == s.photoPath
+                            ? scheme.primary
+                            : Colors.transparent,
+                      ),
+                    ),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        BatchThumb(state: s, item: b, size: 62),
+                        if (b.state == BatchState.done)
+                          const Positioned(
+                            right: 3,
+                            bottom: 3,
+                            child: CircleAvatar(
+                              radius: 9,
+                              backgroundColor: Color(0xFF1C7A46),
+                              child: Icon(
+                                Icons.check,
+                                size: 13,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        if (b.state == BatchState.running)
+                          const Center(
+                            child: CircularProgressIndicator(strokeWidth: 3),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          OutlinedButton.icon(
+            onPressed: s.batchRunning ? null : s.pickBatch,
+            icon: const Icon(Icons.add_photo_alternate_outlined, size: 20),
+            label: const Text('Ajouter'),
+          ),
+          const SizedBox(width: 12),
+          Center(
+            child: Text(
+              'ou glisse des photos dans la fenêtre',
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
           ),
         ],
       ),
@@ -166,7 +374,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Ouvre une photo JPEG ou DNG (Ctrl+O).',
+                'Ouvre une photo JPEG ou RAW (Ctrl+O), ou glisse-la ici.',
                 style: theme.textTheme.titleMedium,
               ),
               const SizedBox(height: 4),
@@ -192,7 +400,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
         ),
       );
     }
-    final placing = s.manual != null;
+    final placing = s.corners != null;
     return Stack(
       children: [
         Positioned.fill(
@@ -206,8 +414,10 @@ class _DesktopScreenState extends State<DesktopScreen> {
               fullWidth: ph.image.width,
               fullHeight: ph.image.height,
               chart: placing || !s.showGrid ? null : s.chart,
-              manualPoints: s.manual,
-              onPlace: s.tapManual,
+              corners: s.corners,
+              onCorner: s.moveCorner,
+              onCornerEnd: s.releaseCorner,
+              detail: s.detail,
               onZone: s.designating ? s.setZone : null,
               zone: s.designating ? s.zone : null,
               onVisible: s.setVisible,
@@ -246,7 +456,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
                       ),
                       const SizedBox(width: 8),
                       TextButton(
-                        onPressed: s.idle ? s.startManual : null,
+                        onPressed: s.idle ? s.startCorners : null,
                         child: const Text('Placer les 4 coins'),
                       ),
                       TextButton(
@@ -273,13 +483,25 @@ class _DesktopScreenState extends State<DesktopScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'Coin ${s.manual!.length + 1} sur 4 · '
-                        '${AppState.cornerHelp[s.manual!.length.clamp(0, 3)]}',
+                      Flexible(
+                        child: Text(
+                          s.busy ??
+                              'Glisse les poignées sur les cases 1 (bleu), '
+                                  '7 (jaune), 22 (blanc) et 28 (noir).',
+                        ),
                       ),
                       const SizedBox(width: 12),
+                      FilledButton(
+                        onPressed: s.idle ? s.validateCorners : null,
+                        child: const Text('Valider'),
+                      ),
+                      const SizedBox(width: 8),
                       TextButton(
-                        onPressed: s.cancelManual,
+                        onPressed: s.idle ? s.rotateCorners : null,
+                        child: const Text('Pivoter'),
+                      ),
+                      TextButton(
+                        onPressed: s.cancelCorners,
                         child: const Text('Annuler (Échap)'),
                       ),
                     ],
@@ -324,10 +546,10 @@ class _DesktopScreenState extends State<DesktopScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             children: [
-              _title(context, '1 · PHOTO'),
+              const SizedBox(height: 16),
               OutlinedButton(
                 style: OutlinedButton.styleFrom(minimumSize: tall),
-                onPressed: idle ? s.pickPhoto : null,
+                onPressed: idle ? _pick : null,
                 child: Row(
                   children: [
                     const Expanded(child: Text('Ouvrir une photo…')),
@@ -335,60 +557,82 @@ class _DesktopScreenState extends State<DesktopScreen> {
                   ],
                 ),
               ),
-              _title(context, '2 · CORRECTION'),
+              _title(context, 'PROFIL DE COULEUR'),
               if (ph != null) ...[
-                if (s.busy != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(s.busy!),
-                  ),
-                SourceCards(state: s),
-              ] else
-                SourceCard(
-                  title: s.activeProfile == null
-                      ? 'Aucun profil'
-                      : 'Profil actif',
-                  subtitle: s.activeProfile == null
-                      ? 'Clique pour en charger un'
-                      : profileTitle(s.activeProfile!),
-                  call: s.activeProfile == null,
-                  selected: s.activeProfile != null,
-                  onTap: idle ? () => showProfilePicker(context, s) : null,
-                  tools: [
-                    CardTool(
-                      icon: Icons.folder_open,
-                      label: 'Charger',
-                      accent: s.activeProfile == null,
-                      onPressed: idle
-                          ? () => showProfilePicker(context, s)
+                SourceSwitch(state: s),
+                StatusLine(state: s),
+                Row(
+                  children: [
+                    ToolButton(
+                      icon: Icons.open_with,
+                      label: 'Ajuster',
+                      onPressed: idle ? s.startCorners : null,
+                    ),
+                    ToolButton(
+                      icon: Icons.crop_free,
+                      label: 'Chercher',
+                      onPressed: idle ? s.startDesignate : null,
+                    ),
+                    ToolButton(
+                      icon: Icons.edit_outlined,
+                      label: 'Nommer',
+                      onPressed: idle && s.storedOf(used) != null
+                          ? () => renameProfile(context, s, s.storedOf(used)!)
                           : null,
+                    ),
+                    ToolButton(
+                      icon: Icons.save_outlined,
+                      label: 'Exporter',
+                      onPressed: idle && used != null ? s.exportProfile : null,
                     ),
                   ],
                 ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(44),
+              ] else
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: tall),
+                  onPressed: idle ? () => showProfilePicker(context, s) : null,
+                  child: Text(
+                    s.activeProfile == null
+                        ? 'Choisir un profil…'
+                        : profileTitle(s.activeProfile!),
+                  ),
                 ),
-                onPressed: idle && (used ?? s.activeProfile) != null
-                    ? s.exportProfile
-                    : null,
-                icon: const Icon(Icons.save_outlined, size: 20),
-                label: const Text('Exporter le profil…'),
-              ),
-              _title(context, '3 · DOSAGE'),
+              _title(context, 'CORRECTION'),
               IgnorePointer(
                 ignoring: used == null || !idle,
                 child: Opacity(
                   opacity: used == null ? 0.4 : 1,
-                  child: MixControls(
-                    compact: true,
-                    mix: used?.mix ?? CorrectionMix.full,
-                    onChanged: s.setMix,
+                  child: Column(
+                    children: [
+                      LightControls(state: s),
+                      ColorControls(state: s),
+                    ],
                   ),
                 ),
               ),
-              _title(context, '4 · ENREGISTRER'),
+              if (ph != null && ph.isRaw) ...[
+                _title(context, 'BRUIT'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s.noise.isAuto
+                            ? 'Automatique'
+                            : 'Couleur ${s.noise.color} · Grain '
+                                  '${s.noise.grain} · Détails '
+                                  '${s.noise.detail}',
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: idle
+                          ? () => NoiseScreen.open(context, s)
+                          : null,
+                      child: const Text('Régler…'),
+                    ),
+                  ],
+                ),
+              ],
+              _title(context, 'ENREGISTRER'),
               if (ph != null && ph.isRaw) ...[
                 SegmentedButton<RawOutput>(
                   segments: [
@@ -453,7 +697,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
                   children: [
                     const Icon(Icons.download, size: 20),
                     const SizedBox(width: 8),
-                    const Expanded(child: Text('Enregistrer la photo…')),
+                    const Expanded(child: Text('Enregistrer cette photo…')),
                     Text(
                       'Ctrl+S',
                       style: TextStyle(
@@ -466,6 +710,21 @@ class _DesktopScreenState extends State<DesktopScreen> {
                   ],
                 ),
               ),
+              if (s.batch.length > 1) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: idle ? () => BatchScreen.open(context, s) : null,
+                  icon: const Icon(Icons.photo_library_outlined, size: 20),
+                  label: Text(
+                    s.batchRunning
+                        ? 'Lot en cours…'
+                        : 'Corriger les ${s.batch.length} photos…',
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               Text(
                 'Même définition que l\'original. Date, appareil, exposition et '

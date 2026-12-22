@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -69,3 +69,38 @@ Future<Uint8List> correctRawJob(
   RawOutput format,
   int quality,
 ) => Isolate.run(() => correctRaw(raw, profile, format, quality: quality));
+
+Future<RawSensor> readSensorJob(Uint8List bytes) =>
+    Isolate.run(() => readDng(bytes));
+
+/// The same part of a RAW photo without and with noise reduction.
+Future<(img.Image, img.Image)> noisePartJob(
+  RawSensor part,
+  NoiseSettings noise,
+  ColorProfile? profile,
+) => Isolate.run(
+  () async => (
+    await renderPart(part, NoiseSettings.off, profile),
+    await renderPart(part, noise, profile),
+  ),
+);
+
+/// Opens, corrects and encodes one photo of a batch.
+Future<Uint8List> correctFileJob(
+  Uint8List bytes,
+  ColorProfile profile,
+  RawOutput format,
+  NoiseSettings noise,
+  int quality,
+) {
+  final workers = _cores;
+  return Isolate.run(() async {
+    final photo = await Photo.decode(bytes, noise: noise, workers: workers);
+    final raw = photo.raw;
+    if (raw == null) return correctJpeg(bytes, profile, quality: quality);
+    return correctRaw(raw, profile, format, quality: quality);
+  });
+}
+
+Future<Uint8List> thumbnailJob(String path) =>
+    Isolate.run(() async => thumbnailOf(await File(path).readAsBytes()));

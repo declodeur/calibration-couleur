@@ -20,7 +20,8 @@ export 'chart.dart';
 export 'color_space.dart';
 export 'detection.dart';
 export 'denoise.dart' show NoiseSettings;
-export 'dng.dart' show isDng, proPhoto, proPhotoLinear, RawImage;
+export 'dng.dart'
+    show isDng, proPhoto, proPhotoLinear, RawImage, RawSensor, readDng;
 export 'jpeg_io.dart';
 
 /// An opened photo: original bytes, upright 8-bit pixels and colour space.
@@ -64,6 +65,29 @@ class Photo {
     return Photo._(bytes, decodeJpeg(bytes), meta, null,
         parsed ?? ColorSpace.srgb, parsed != null, name);
   }
+
+  /// Part of the upright photo at full definition, 16 bits for a RAW file.
+  img.Image region(int x, int y, int w, int h) {
+    final r = raw;
+    if (r == null) return img.copyCrop(image, x: x, y: y, width: w, height: h);
+    final u = uprightIndex(r.width, r.height, r.orientation);
+    final out = img.Image(width: w, height: h, format: img.Format.uint16);
+    final px = out.buffer.asUint16List();
+    var p = 0;
+    for (var j = y; j < y + h; j++) {
+      var o = (u.start + x * u.stepX + j * u.stepY) * 3;
+      for (var i = 0; i < w; i++, o += u.stepX * 3) {
+        for (var c = 0; c < 3; c++) {
+          px[p++] = _encoded16[r.rgb[o + c]];
+        }
+      }
+    }
+    return out;
+  }
+
+  static final Uint16List _encoded16 = Uint16List.fromList([
+    for (final v in encodeTable16(proPhoto)) (v * 65535 + 0.5).toInt(),
+  ]);
 
   /// The same RAW photo developed with another noise reduction.
   Future<Photo> withNoise(NoiseSettings noise, {int workers = 1}) =>
@@ -128,6 +152,132 @@ img.Image rawWorkingImage(RawImage raw) {
     }
   }
   return im;
+}
+
+/// The part of the sensor data behind a rectangle of the upright photo.
+RawSensor sensorPart(RawSensor s, math.Rectangle<int> r) {
+  final cw = s.crop[2], ch = s.crop[3];
+  final u = uprightIndex(cw, ch, s.orientation);
+  int at(int x, int y) => u.start + x * u.stepX + y * u.stepY;
+  final a = at(r.left, r.top), b = at(r.right - 1, r.bottom - 1);
+  final xs = [a % cw, b % cw]..sort(), ys = [a ~/ cw, b ~/ cw]..sort();
+  return s.part(xs[0], ys[0], xs[1] - xs[0] + 1, ys[1] - ys[0] + 1);
+}
+
+/// Develops a small part with the given noise reduction and colours, upright,
+/// for the screen (sRGB).
+Future<img.Image> renderPart(
+    RawSensor part, NoiseSettings noise, ColorProfile? profile) async {
+  final raw = await developSensor(part, noise: noise);
+  final u = uprightIndex(raw.width, raw.height, raw.orientation);
+  final im = Photo._(Uint8List(0), img.Image(width: 1, height: 1), null, raw,
+          proPhoto, true, null)
+      .region(0, 0, u.width, u.height);
+  return correctImage(im, proPhoto, profile, outSpace: ColorSpace.srgb);
+}
+
+/// Small JPEG picture of a photo file, for lists. A RAW file is read one
+/// pixel group in several, which is enough at this size.
+Future<Uint8List> thumbnailOf(Uint8List bytes, {int side = 160}) async {
+  img.Image im;
+  if (isDng(bytes)) {
+    final s = readDng(bytes);
+    final k = math.max(1, math.max(s.width, s.height) ~/ (side * 4)) * 2;
+    final w = s.width ~/ k * 2, h = s.height ~/ k * 2;
+    final cfa = Float32List(w * h);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        final sy = (y >> 1) * k + (y & 1), sx = (x >> 1) * k + (x & 1);
+        cfa[y * w + x] = s.cfa[sy * s.width + sx];
+      }
+    }
+    final small = RawSensor(
+      cfa: cfa,
+      width: w,
+      height: h,
+      fullWidth: w,
+      fullHeight: h,
+      pattern: s.pattern,
+      noise: s.noise,
+      crop: [0, 0, w, h],
+      neutral: s.neutral,
+      camToXyz: s.camToXyz,
+      exposure: s.exposure,
+      gainMaps: null,
+      orientation: s.orientation,
+      ifd0: s.ifd0,
+      notes: const [],
+    );
+    im = await renderPart(small, NoiseSettings.off, null);
+  } else {
+    im = decodeJpeg(bytes);
+  }
+  final f = side / math.max(im.width, im.height);
+  if (f < 1) {
+    im = shrink(im, math.max(1, (im.width * f).round()),
+        math.max(1, (im.height * f).round()));
+  }
+  return img.encodeJpg(im, quality: 80);
+}
+
+/// Moves a point placed by hand to the centre of the patch it is on. Returns
+/// the point unchanged when the patch does not stand out (the white one).
+math.Point<double> snapToPatch(
+    PixelSource px, math.Point<double> p, double pitch) {
+  if (pitch < 8) return p;
+  const n = 81, half = n ~/ 2;
+  final step = pitch * 0.8 / half;
+  final v = Float32List(n * n * 3);
+  final c = List<double>.filled(3, 0);
+  for (var j = 0; j < n; j++) {
+    for (var i = 0; i < n; i++) {
+      final x = (p.x + (i - half) * step).floor();
+      final y = (p.y + (j - half) * step).floor();
+      final o = (j * n + i) * 3;
+      if (x < 0 || y < 0 || x >= px.width || y >= px.height) {
+        v[o] = v[o + 1] = v[o + 2] = -9;
+        continue;
+      }
+      px.read(x, y, c);
+      v.setAll(o, c);
+    }
+  }
+  // Colour of the patch: median around the point.
+  final ref = [
+    for (var k = 0; k < 3; k++)
+      ([
+        for (var j = half - 4; j <= half + 4; j++)
+          for (var i = half - 4; i <= half + 4; i++) v[(j * n + i) * 3 + k],
+      ]..sort())[40],
+  ];
+  final tolerance = 0.06 + 0.12 * ref.reduce(math.max);
+  final seen = Uint8List(n * n);
+  final stack = [half * n + half];
+  seen[stack.first] = 1;
+  var count = 0, sx = 0, sy = 0;
+  while (stack.isNotEmpty) {
+    final q = stack.removeLast();
+    final i = q % n, j = q ~/ n;
+    if (i == 0 || j == 0 || i == n - 1 || j == n - 1) return p;
+    count++;
+    sx += i;
+    sy += j;
+    for (final t in [q - 1, q + 1, q - n, q + n]) {
+      if (seen[t] != 0) continue;
+      final o = t * 3;
+      if ((v[o] - ref[0]).abs() < tolerance &&
+          (v[o + 1] - ref[1]).abs() < tolerance &&
+          (v[o + 2] - ref[2]).abs() < tolerance) {
+        seen[t] = 1;
+        stack.add(t);
+      }
+    }
+  }
+  // A patch covers 0.87 x 0.87 pitch; less when seen at an angle.
+  final share = count * step * step / (pitch * pitch);
+  if (share < 0.35 || share > 1.05) return p;
+  return math.Point(
+      p.x + (sx / count - half) * step, p.y + (sy / count - half) * step);
 }
 
 /// Chart found and profile measured on a photo.

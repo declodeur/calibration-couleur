@@ -10,50 +10,51 @@ correction à d'autres photos.
    format DNG (Bayer, non compressé ou compacté, testé avec un Honor BVL-N49).
    L'appareil photo intégré prend au choix un JPEG ou un RAW DNG (Camera2 +
    DngCreator) ; l'original est aussi copié dans `DCIM/Calibration couleur`.
-2. La mire est cherchée automatiquement dès l'ouverture (n'importe quelle
-   orientation, perspective modérée). **Corriger avec** : *La mire* de cette
-   photo, ou le *Profil actif* (celui de la dernière mire enregistrée, ou un
-   profil chargé). Si la mire n'est pas trouvée, ou pour la placer soi-même,
-   **Ajuster la mire** / **Placer les coins** : toucher le centre des patchs
-   1 (bleu), 7 (jaune), 22 (blanc) et 28 (noir).
-3. **Enregistrer la photo** : même définition, mêmes métadonnées (EXIF, XMP,
-   IPTC, orientation) et même profil ICC que l'original. Seules les couleurs
+   Une ou plusieurs photos partagées depuis une autre application (Galerie…)
+   s'ouvrent directement.
+2. La mire est cherchée automatiquement dès l'ouverture, dans n'importe
+   quelle orientation. Le sélecteur sous la photo choisit la correction :
+   *Mire de la photo*, ou un *profil* gardé d'une autre mire. La ligne en
+   dessous indique la fiabilité de la mesure et l'écart de couleur attendu.
+3. **Enregistrer** : même définition, mêmes métadonnées (EXIF, XMP, IPTC,
+   orientation) et même profil ICC que l'original. Seules les couleurs
    changent. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
-   les métadonnées EXIF / GPS du DNG. Une photo corrigée avec sa mire fait de
-   cette mire le nouveau profil actif.
-
-**Doser** applique la correction en partie : préréglages Complète / Couleurs /
-Luminosité et trois curseurs (Luminosité, Teinte, Saturation) de 0 à 100 %,
-mélangés dans l'espace CIE LCh. Le dosage est enregistré dans le profil.
+   les métadonnées EXIF / GPS du DNG. **Partager** (Android) enregistre puis
+   propose les applications installées. Une photo corrigée avec sa mire fait
+   de cette mire le nouveau profil actif.
 
 Maintenir le clic (ou le doigt, ou la barre d'espace sous Windows) sur la
-photo montre l'original ; la correction revient au relâchement. Les carrés de
-la mire détectée s'affichent ou se masquent avec le bouton grille (touche G
-sous Windows).
+photo montre l'original ; la correction revient au relâchement. En zoomant,
+les pixels de la photo elle-même remplacent l'aperçu.
 
-**Désigner la mire** : si elle n'est pas trouvée, l'entourer à peu près (ou
-zoomer dessus, la vue affichée sert alors de zone), puis « Chercher dans la
-zone » ; en dernier recours, « Placer les 4 coins ».
+**Outils**
 
-Sur Android, « Ouvrir une photo » montre les photos JPEG et DNG du téléphone,
-les plus récentes en premier (« Fichiers » pour parcourir ailleurs). Sous
-Windows, la fenêtre d'ouverture reprend le dernier dossier utilisé.
+- **Couleur** et **Lumière** : part de la correction appliquée, de 0 à 100 %,
+  pour la teinte, la saturation et la luminosité, mélangées dans l'espace CIE
+  LCh. Sans la luminosité, la photo garde son exposition ; sans les couleurs,
+  elle garde ses teintes. Le dosage est enregistré dans le profil.
+- **Bruit** (RAW) : comparaison avant / après à 100 %, réglage automatique ou
+  manuel de la couleur, du grain et des détails.
+- **Mire** : carrés mesurés, rapport patch par patch (ΔE2000), nom et export
+  du profil (`.json` réutilisable), et placement de la mire si elle n'est pas
+  trouvée ou mal placée :
+  - *Ajuster les 4 coins* : quatre poignées à glisser sur les patchs 1 (bleu),
+    7 (jaune), 22 (blanc) et 28 (noir), avec une loupe ; chacune se cale sur
+    le centre de son patch. *Pivoter* tourne les numéros d'un quart de tour.
+  - *Chercher dans une zone* : entourer la mire à peu près, ou zoomer dessus.
 
-Chaque mire mesurée est gardée dans la liste des profils (« Charger un
-profil »), une par photo ; la mire de la photo précédente devient le profil
-actif de la suivante.
+**Corriger un lot** applique un même profil à plusieurs photos. Sous Windows,
+les photos corrigées vont dans un dossier « Calibrées » à côté des originaux ;
+sur Android, dans `Pictures/Calibration couleur`.
 
-Le dosage se comporte comme une exposition : *Couleurs* garde la luminosité
-de l'original et applique les teintes et la saturation corrigées à cette
-luminosité ; *Luminosité* corrige l'exposition en gardant les couleurs
-d'origine, sans les délaver ni les sursaturer.
-**Rapport** montre la précision patch par patch (ΔE2000), **Enregistrer le
-profil** produit un fichier `.json` réutilisable.
+Chaque mire mesurée est gardée dans la liste des profils, une par photo, et
+peut être renommée. La mire de la photo précédente devient le profil actif de
+la suivante.
 
-Sous Windows : panneau à droite en 4 étapes, Ctrl+O pour ouvrir, Ctrl+S pour
-enregistrer, Échap pour annuler le placement des coins. On peut aussi ouvrir
-une photo avec « Ouvrir avec » : le fichier passé en argument est ouvert au
-démarrage.
+Sous Windows : bande des photos ouvertes en bas (glisser-déposer accepté),
+réglages à droite, Ctrl+O pour ouvrir, Ctrl+S pour enregistrer, Ctrl+1 pour le
+zoom 100 %, G pour les carrés de la mire, Échap pour annuler un placement. On
+peut aussi ouvrir une photo avec « Ouvrir avec ».
 
 ## Méthode
 
