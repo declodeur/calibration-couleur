@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/engine.dart';
+import '../core/live_check.dart';
 import 'jobs.dart';
 
 /// Which profile corrects the open photo.
@@ -208,6 +209,7 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     if (Platform.isAndroid) {
+      _camera.setMethodCallHandler(_viewfinder);
       _media.setMethodCallHandler((call) async {
         if (call.method == 'shared') _receive(call.arguments as List?);
       });
@@ -569,8 +571,57 @@ class AppState extends ChangeNotifier {
         .catchError((_) => null),
   );
 
+  LiveCheck? _lastCheck;
+
+  /// The camera screen asks about the chart in its viewfinder.
+  Future<Map<String, Object>?> _viewfinder(MethodCall call) async {
+    if (call.method != 'check') throw MissingPluginException();
+    final a = call.arguments as Map;
+    final r = await viewfinderJob(
+      a['rgb'] as Uint8List,
+      a['width'] as int,
+      a['height'] as int,
+      _lastCheck,
+    );
+    _lastCheck = r;
+    if (r == null) return null;
+    return {
+      'corners': [
+        for (final c in r.corners) ...[c.x, c.y],
+      ],
+      'exposure': r.exposure,
+      'warnings': r.warnings,
+    };
+  }
+
+  /// Averages a burst into its first picture, then puts it in the gallery.
+  /// The first picture alone is kept if that fails.
+  Future<void> _finishBurst(String path, List<String> frames) async {
+    await _run('Fusion des ${frames.length + 1} photos…', () async {
+      try {
+        await mergeBurstJob(path, frames);
+      } catch (e) {
+        _say('Rafale non fusionnée : la première photo est gardée.');
+      }
+      for (final f in frames) {
+        await File(f).delete().catchError((_) => File(f));
+      }
+      try {
+        await _media.invokeMethod('save', {
+          'path': path,
+          'name': path.split('/').last,
+          'mime': 'image/x-adobe-dng',
+          'original': true,
+        });
+      } on PlatformException catch (e) {
+        _say('Original non copié dans la galerie : ${e.message}');
+      }
+    });
+  }
+
   /// Opens the phone's camera. Returns true once the new photo is open.
   Future<bool> capture() async {
+    _lastCheck = null;
     try {
       final r = await _camera.invokeMapMethod<String, dynamic>('capture', {
         'raw': captureRaw,
@@ -583,7 +634,10 @@ class AppState extends ChangeNotifier {
       }
       final note = r['note'] as String?;
       if (note != null) _say(note);
-      return await openPath(r['path'] as String);
+      final path = r['path'] as String;
+      final frames = (r['burst'] as List?)?.cast<String>() ?? const [];
+      if (frames.isNotEmpty) await _finishBurst(path, frames);
+      return await openPath(path);
     } on PlatformException catch (e) {
       _say(e.message ?? 'La prise de vue a échoué.');
       return false;

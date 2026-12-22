@@ -147,6 +147,14 @@ bool isRawFile(Uint8List bytes) => isCr2(bytes) || isDng(bytes);
 RawSensor readRaw(Uint8List bytes) =>
     isCr2(bytes) ? readCr2(bytes) : readDng(bytes);
 
+/// The directory of a DNG that holds the sensor (Bayer) picture.
+TiffIfd? findRawIfd(TiffFile tiff) {
+  for (final ifd in [...tiff.ifds, ...tiff.ifds.expand((i) => i.subIfds)]) {
+    if ((ifd[0xFE]?.first ?? 0) == 0 && ifd[0x106]?.first == 32803) return ifd;
+  }
+  return null;
+}
+
 /// Reads the sensor data of a Bayer DNG.
 RawSensor readDng(Uint8List bytes) {
   final tiff = TiffFile.parse(bytes);
@@ -156,16 +164,7 @@ RawSensor readDng(Uint8List bytes) {
   }
   final notes = <String>[];
 
-  // ---- the raw (CFA) image
-  TiffIfd? raw;
-  for (final ifd in [...tiff.ifds, ...tiff.ifds.expand((i) => i.subIfds)]) {
-    final type = ifd[0xFE]?.first ?? 0;
-    final photometric = ifd[0x106]?.first;
-    if (type == 0 && photometric == 32803) {
-      raw = ifd;
-      break;
-    }
-  }
+  final raw = findRawIfd(tiff);
   if (raw == null) {
     throw const FormatException(
         'DNG non pris en charge : pas d\'image RAW à matrice de Bayer');

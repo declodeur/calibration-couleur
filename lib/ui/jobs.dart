@@ -5,7 +5,9 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import '../core/burst.dart';
 import '../core/engine.dart';
+import '../core/live_check.dart';
 
 // Heavy work runs in a background isolate. These are top-level functions so
 // that the closures sent to the isolate capture only their arguments, never
@@ -107,3 +109,31 @@ Future<Uint8List> correctFileJob(
 
 Future<Uint8List> thumbnailJob(String path) =>
     Isolate.run(() async => thumbnailOf(await File(path).readAsBytes()));
+
+/// Looks for the chart in a picture of the viewfinder (RGB bytes).
+Future<LiveCheck?> viewfinderJob(
+  Uint8List rgb,
+  int width,
+  int height,
+  LiveCheck? last,
+) => Isolate.run(
+  () => checkViewfinder(
+    img.Image.fromBytes(
+      width: width,
+      height: height,
+      bytes: rgb.buffer,
+      bytesOffset: rgb.offsetInBytes,
+      numChannels: 3,
+    ),
+    last: last,
+  ),
+);
+
+/// Merges a RAW burst into its first picture, in place.
+Future<void> mergeBurstJob(String dng, List<String> frames) {
+  final workers = math.min(3, _cores);
+  return Isolate.run(() async {
+    final merged = await mergeBurst(dng, frames, workers: workers);
+    await File(dng).writeAsBytes(merged, flush: true);
+  });
+}

@@ -1,8 +1,11 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:calibration_couleur/core/burst.dart';
 import 'package:calibration_couleur/core/denoise.dart';
 import 'package:calibration_couleur/core/linalg.dart';
+import 'package:calibration_couleur/core/live_check.dart';
 import 'package:calibration_couleur/core/lossless_jpeg.dart';
 import 'package:calibration_couleur/core/engine.dart';
 import 'package:calibration_couleur/core/icc_writer.dart';
@@ -312,6 +315,33 @@ void main() {
       expect(p.warnings, isNotEmpty);
     });
 
+    test('viseur : mire trouvée, suivie, exposition demandée', () {
+      final first = checkViewfinder(draw(loc))!;
+      final im = draw(loc);
+      // Darker by one stop and moved a little.
+      final moved = img.Image(width: im.width, height: im.height);
+      img.compositeImage(moved, im, dstX: 5, dstY: -4);
+      for (final p in moved) {
+        for (var c = 0; c < 3; c++) {
+          final v = ColorSpace.srgb.trc[c].toLinear(p[c] / 255) / 2;
+          p[c] = (ColorSpace.srgb.trc[c].toEncoded(v) * 255).round();
+        }
+      }
+      final t = Stopwatch()..start();
+      final next = checkViewfinder(moved, last: first)!;
+      expect(t.elapsedMilliseconds, lessThan(5000));
+      for (var i = 0; i < 4; i++) {
+        expect(next.corners[i].x * im.width,
+            closeTo(loc.cornerCenters[i].x + 5, 4));
+        expect(next.corners[i].y * im.height,
+            closeTo(loc.cornerCenters[i].y - 4, 4));
+      }
+      expect(next.exposure - first.exposure, closeTo(1, 0.15));
+      expect(
+          checkViewfinder(img.Image(width: 300, height: 400), last: first),
+          isNull);
+    });
+
     test('éclairage inégal compensé', () {
       final im = draw(loc, shade: 0.7);
       expectFound(locateChart(im, ColorSpace.srgb));
@@ -342,6 +372,78 @@ void main() {
     final p = snapToPatch(PixelSource.image(im), const math.Point(118.0, 132.0), 70);
     expect(p.x, closeTo(130, 2.5));
     expect(p.y, closeTo(120, 2.5));
+  });
+
+  test('Rafale : recalée, bruit réduit, sans fantôme', () async {
+    const w = 320, h = 256, black = 64, white = 1023;
+    final rnd = math.Random(7);
+    double gauss() =>
+        math.sqrt(-2 * math.log(1 - rnd.nextDouble())) *
+        math.cos(2 * math.pi * rnd.nextDouble());
+    // A smooth texture; a bright square moves between the pictures.
+    double truth(int x, int y, int square) =>
+        x >= square && x < square + 40 && y >= 100 && y < 140
+            ? 700
+            : 180 + 60 * math.sin(x / 9) * math.cos(y / 7) + 40 * math.sin(x * y / 900);
+    Uint16List shot(int dx, int dy, int square) => Uint16List.fromList([
+          for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+              (black + truth(x + dx, y + dy, square) + 6 * gauss())
+                  .round()
+                  .clamp(0, white),
+        ]);
+    final dir = await Directory.systemTemp.createTemp('rafale');
+    addTearDown(() => dir.delete(recursive: true));
+    final first = shot(0, 0, 60);
+    final dng = writeTiff(OutIfd([
+      OutEntry.long(0xFE, [0]),
+      OutEntry.long(0x100, [w]),
+      OutEntry.long(0x101, [h]),
+      OutEntry.short(0x102, [16]),
+      OutEntry.short(0x103, [1]),
+      OutEntry.short(0x106, [32803]),
+      OutEntry.offsetsOf(0x111, [first.buffer.asUint8List()]),
+      OutEntry.long(0x116, [h]),
+      OutEntry.long(0x117, [w * h * 2]),
+      OutEntry.short(0x828D, [2, 2]),
+      OutEntry(0x828E, 1, 4, Uint8List.fromList([0, 1, 1, 2])),
+      OutEntry(0xC612, 1, 4, Uint8List.fromList([1, 4, 0, 0])),
+      OutEntry.rational(0xC61A, [(black, 1)]),
+      OutEntry.long(0xC61D, [white]),
+      OutEntry.rational(0xC621, [
+        for (var i = 0; i < 9; i++) (i % 4 == 0 ? 1 : 0, 1),
+      ]),
+    ]));
+    final path = '${dir.path}/0.dng';
+    File(path).writeAsBytesSync(dng);
+    final frames = <String>[];
+    for (final (i, (dx, dy, q)) in const [
+      (0, 0, 90), (6, -4, 120), (-12, 8, 150), (20, 14, 180), (-2, -18, 210), //
+    ].indexed) {
+      final f = File('${dir.path}/$i.raw')
+        ..writeAsBytesSync(shot(dx, dy, q).buffer.asUint8List());
+      frames.add(f.path);
+    }
+    final merged = readRaw(await mergeBurst(path, frames, workers: 2));
+    double rms(Float32List p, bool Function(int x, int y) where) {
+      var s = 0.0, n = 0;
+      for (var y = 24; y < h - 24; y++) {
+        for (var x = 24; x < w - 24; x++) {
+          if (!where(x, y)) continue;
+          final e = p[y * w + x] * (white - black) - truth(x, y, 60);
+          s += e * e;
+          n++;
+        }
+      }
+      return math.sqrt(s / n);
+    }
+
+    bool still(int x, int y) => y < 80 || y > 160;
+    expect(rms(readRaw(dng).cfa, still), closeTo(6, 0.3));
+    expect(rms(merged.cfa, still), lessThan(3));
+    expect(rms(merged.cfa, (x, y) => !still(x, y)), lessThan(9));
+    await expectLater(
+        mergeBurst(path, [path]), throwsFormatException);
   });
 
   group('Fichiers', () {

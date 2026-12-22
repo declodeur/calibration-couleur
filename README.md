@@ -11,6 +11,10 @@ correction à d'autres photos.
    sans perte, testé avec un Honor BVL-N49) ou CR2 (Canon EOS 50D).
    L'appareil photo intégré prend au choix un JPEG ou un RAW DNG (Camera2 +
    DngCreator) ; l'original est aussi copié dans `DCIM/Calibration couleur`.
+   Le viseur affiche un histogramme et les zones brûlées, cherche la mire en
+   direct, signale un reflet ou une ombre et règle l'exposition sur sa case
+   blanche. En RAW, une rafale de 6 photos est recalée puis moyennée (2,4 fois
+   moins de bruit), en écartant ce qui a bougé.
    Une ou plusieurs photos partagées depuis une autre application (Galerie…)
    s'ouvrent directement.
 2. La mire est cherchée automatiquement dès l'ouverture, dans n'importe
@@ -19,8 +23,7 @@ correction à d'autres photos.
    dessous indique la fiabilité de la mesure et l'écart de couleur attendu.
 3. **Enregistrer** : même définition, mêmes métadonnées (EXIF, XMP, IPTC,
    orientation) et même profil ICC que l'original. Seules les couleurs
-   changent. Un TIFF garde
-   sa profondeur. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
+   changent. Un TIFF garde sa profondeur. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
    les métadonnées EXIF / GPS du DNG. **Partager** (Android) enregistre puis
    propose les applications installées. Une photo corrigée avec sa mire fait
    de cette mire le nouveau profil actif.

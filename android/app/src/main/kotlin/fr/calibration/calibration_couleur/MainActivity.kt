@@ -28,6 +28,10 @@ class MainActivity : FlutterActivity() {
         private const val CAPTURE_REQUEST = 7301
         private const val MEDIA_CHANNEL = "calibration_couleur/media"
         private const val MEDIA_PERMISSION_REQUEST = 7302
+
+        /** For the camera screen, to look for the chart with the Dart code. */
+        var camera: MethodChannel? = null
+            private set
     }
 
     private var pending: MethodChannel.Result? = null
@@ -150,7 +154,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /** Copies a finished photo to Images / Calibration couleur. */
-    private fun saveToGallery(path: String, name: String, mime: String): Uri {
+    private fun saveToGallery(path: String, name: String, mime: String, original: Boolean): Uri {
         if (Build.VERSION.SDK_INT < 29) {
             throw IllegalStateException("Android 10 ou plus récent est nécessaire.")
         }
@@ -159,7 +163,8 @@ class MainActivity : FlutterActivity() {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/Calibration couleur")
+                (if (original) Environment.DIRECTORY_DCIM else Environment.DIRECTORY_PICTURES) +
+                    "/Calibration couleur")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }) ?: throw IllegalStateException("La galerie refuse la photo.")
         try {
@@ -186,7 +191,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val cameraChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        camera = cameraChannel
+        cameraChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "capture" -> {
                     if (pending != null) {
@@ -241,8 +248,9 @@ class MainActivity : FlutterActivity() {
                     val name = call.argument<String>("name")!!
                     val mime = call.argument<String>("mime")!!
                     val send = call.argument<Boolean>("share") ?: false
+                    val original = call.argument<Boolean>("original") ?: false
                     background(result) {
-                        val uri = saveToGallery(path, name, mime)
+                        val uri = saveToGallery(path, name, mime, original)
                         if (send) main.post { share(uri, mime) }
                         uri.toString()
                     }
@@ -250,6 +258,12 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        camera = null
+        media = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, grants: IntArray) {
@@ -275,6 +289,7 @@ class MainActivity : FlutterActivity() {
                     "path" to path,
                     "raw" to data.getBooleanExtra(CameraActivity.RESULT_RAW, false),
                     "note" to data.getStringExtra(CameraActivity.RESULT_NOTE),
+                    "burst" to data.getStringArrayListExtra(CameraActivity.RESULT_BURST),
                 )
             )
             error != null -> result.error("camera", error, null)
