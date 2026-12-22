@@ -140,8 +140,12 @@ class SourceCards extends StatelessWidget {
       case ChartState.found when cp != null:
         chartCard = SourceCard(
           title: 'La mire',
-          subtitle:
-              'Écart ${deText(cp.meanDeBefore)} → ${deText(cp.meanDeAfter)}',
+          subtitle: [
+            if (cp.reliability != null) 'Fiabilité ${cp.reliability!.label}',
+            if (cp.meanDeLeaveOneOut != null)
+              'écart attendu ${deText(cp.meanDeLeaveOneOut!)}',
+          ].join(' · '),
+          warn: cp.reliability == Reliability.low,
           selected: state.source == CorrectionSource.chart,
           onTap: idle ? () => state.setSource(CorrectionSource.chart) : null,
           tools: [

@@ -62,14 +62,24 @@ démarrage.
   19, 20, 21), il n'est pas utilisé.
 - **Espace de travail** : celui de la photo (profil ICC intégré, sRGB par défaut),
   en lumière linéaire. La photo corrigée reste dans son espace d'origine.
-- **Correction**, en trois étages :
-  1. une courbe de tons par canal, calée sur les 7 gris (exposition, balance des
-     blancs, contraste) ;
-  2. une correction globale racine-polynomiale (r, g, b, √rg, √gb, √rb), dont les
-     lignes somment à 1 pour garder les gris neutres ;
-  3. une correction locale lisse (fonctions radiales gaussiennes) qui amène chaque
-     patch exactement sur sa référence et s'éteint loin des couleurs de la mire.
-     Sa largeur est choisie par validation croisée.
+- **Détection**, deux méthodes qui se complètent : les carrés colorés entourés
+  de blanc (chaque pixel est comparé au blanc le plus proche, ce qui annule les
+  ombres et la couleur de la lumière), puis les zones sans contour. Jusqu'à cinq
+  cases peuvent être cachées.
+- **Correction** :
+  1. l'éclairage de la mire est égalisé d'après ses bordures blanches ;
+  2. les 7 gris donnent la tonalité de chaque canal : un gain et un décalage
+     pour un RAW, dont les valeurs suivent la lumière, ou une courbe pour un JPEG ;
+  3. une correction globale racine-polynomiale (r, g, b, √rg, √gb, √rb) ou
+     matricielle, dont les lignes somment à 1 pour garder les gris neutres ;
+  4. une correction locale lisse (fonctions radiales gaussiennes) rapproche chaque
+     patch de sa référence, sans le suivre exactement, et s'éteint loin des
+     couleurs de la mire.
+- Plusieurs réglages de ces étapes sont essayés ; celui qui prédit le mieux les
+  patchs retirés du calcul est gardé. Les patchs incompatibles avec tous les
+  autres (reflet, ombre, objet devant) sont écartés et signalés.
+- **Fiabilité** (bonne, moyenne, faible) : d'après l'erreur en validation croisée,
+  les cases saturées ou écartées, l'éclairage et la netteté de la mire.
 - La correction est figée dans une **LUT 3D 33³** appliquée par interpolation
   tétraédrique.
 - **Rapport** : ΔE2000 avant / après sur chaque patch, et ΔE en validation
@@ -78,8 +88,9 @@ démarrage.
 
 ## RAW (DNG)
 
-Le DNG est développé dans l'application : niveaux de noir et de blanc, correction
-du vignetage du fichier (GainMap), dématriçage Malvar-He-Cutler, balance des
+Le DNG est développé dans l'application : niveaux de noir et de blanc, réduction
+du bruit sur les données du capteur (bruit mesuré sur la photo, transformation
+en cosinus par blocs, luminance et couleurs séparées), correction du vignetage du fichier (GainMap), dématriçage Malvar-He-Cutler, balance des
 blancs et matrices couleur du DNG (interpolées selon la température), vers du
 ProPhoto RGB linéaire 16 bits. La mire est mesurée sur ces données, et la
 correction est appliquée en 16 bits avant l'enregistrement. Un profil mesuré sur
@@ -98,3 +109,11 @@ Le moteur (`lib/core`) est en Dart pur ; l'interface est dans `lib/ui`.
 Les builds Windows et Android sont produits par GitHub Actions
 (onglet *Actions*, artefacts `calibration-couleur-windows` et
 `calibration-couleur-android`).
+
+### Clé de signature Android
+
+Android n'installe une mise à jour que si elle est signée avec la même clé. La
+clé est fournie à GitHub Actions par deux secrets du dépôt :
+`ANDROID_KEYSTORE_BASE64` (le fichier de clé, encodé en base64) et
+`ANDROID_KEYSTORE_PASSWORD`. Sans eux, l'APK est signé avec une clé de test
+différente à chaque build. La clé ne doit jamais être ajoutée au dépôt.

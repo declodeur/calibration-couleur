@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:calibration_couleur/core/dng.dart';
+import 'package:calibration_couleur/core/denoise.dart';
+import 'package:calibration_couleur/core/linalg.dart';
 import 'package:calibration_couleur/core/engine.dart';
 import 'package:calibration_couleur/core/icc_writer.dart';
 import 'package:calibration_couleur/core/tiff.dart';
@@ -187,41 +188,183 @@ void main() {
     expect(ifd.exif![0x8827]!.first, 400);
   });
 
-  test('Bruit de chrominance réduit, moyenne conservée', () {
-    const w = 400, h = 300;
+  test('Réduction du bruit du capteur : bruit réduit, moyenne et bord gardés',
+      () async {
+    const w = 240, h = 160;
     final rnd = math.Random(1);
-    final rgb = Float32List(w * h * 3);
-    for (var i = 0; i < rgb.length; i += 3) {
-      final l = 0.04 * (rnd.nextDouble() - 0.5);
-      rgb[i] = 0.20 + l + 0.03 * (rnd.nextDouble() - 0.5);
-      rgb[i + 1] = 0.15 + l + 0.03 * (rnd.nextDouble() - 0.5);
-      rgb[i + 2] = 0.10 + l + 0.03 * (rnd.nextDouble() - 0.5);
+    double gauss() =>
+        math.sqrt(-2 * math.log(1 - rnd.nextDouble())) *
+        math.cos(2 * math.pi * rnd.nextDouble());
+    const model = NoiseModel(8e-4, 7e-6);
+    // Two areas of different brightness, with a vertical edge.
+    double truth(int x, int y) =>
+        (x < w / 2 ? 0.05 : 0.30) * ((x + y).isEven ? 0.5 : 1);
+    final cfa = Float32List(w * h);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        final v = truth(x, y);
+        cfa[y * w + x] = v + gauss() * model.at(v);
+      }
     }
-    double mean(int c) {
+    final est = estimateNoise(cfa, w, h);
+    expect(est[1].at(0.3), closeTo(model.at(0.3), 0.15 * model.at(0.3)));
+
+    double rms(Float32List d, int x0, int x1) {
       var s = 0.0;
-      for (var i = c; i < rgb.length; i += 3) {
-        s += rgb[i];
+      for (var y = 8; y < h - 8; y++) {
+        for (var x = x0; x < x1; x++) {
+          final e = d[y * w + x] - truth(x, y);
+          s += e * e;
+        }
       }
-      return s / (w * h);
+      return math.sqrt(s / ((h - 16) * (x1 - x0)));
     }
 
-    double chromaSd() {
-      var s = 0.0, s2 = 0.0;
-      for (var i = 0; i < rgb.length; i += 3) {
-        final d = rgb[i] - rgb[i + 2];
-        s += d;
-        s2 += d * d;
+    final models = List.filled(4, model);
+    const order = [0, 1, 2, 3];
+    final out =
+        await denoiseCfa(cfa, w, h, models, order, NoiseSettings.auto);
+    expect(rms(out, 8, 100), lessThan(rms(cfa, 8, 100) / 3));
+    expect(rms(out, 140, 232), lessThan(rms(cfa, 140, 232) / 3));
+    // The edge stays where it is, not blurred.
+    expect(rms(out, 116, 124), lessThan(rms(cfa, 116, 124) * 1.2));
+    double mean(Float32List d) => d.reduce((a, b) => a + b) / d.length;
+    expect(mean(out), closeTo(mean(cfa), 5e-4));
+    // Shared between isolates: the same result.
+    final shared = await denoiseCfa(cfa, w, h, models, order,
+        NoiseSettings.auto, workers: 3);
+    for (var i = 0; i < out.length; i += 97) {
+      expect(shared[i], closeTo(out[i], 1e-6));
+    }
+  });
+
+  group('Mire dessinée', () {
+    /// Draws the chart in perspective on a grey background, lit from one
+    /// side, with some patches hidden.
+    img.Image draw(ChartLocation loc,
+        {double shade = 0, Set<int> hidden = const {}}) {
+      final im = img.Image(width: 900, height: 700)
+        ..clear(img.ColorRgb8(120, 110, 95));
+      // Image to grid, from the same four corners.
+      final c = loc.cornerCenters;
+      final back = Homography.fit(c, const [
+        math.Point(0, 0),
+        math.Point(6, 0),
+        math.Point(0, 3),
+        math.Point(6, 3),
+      ]);
+      for (var y = 0; y < im.height; y++) {
+        for (var x = 0; x < im.width; x++) {
+          final g = back.map(x + 0.5, y + 0.5);
+          if (g.x < -0.6 || g.x > 6.6 || g.y < -0.6 || g.y > 3.6) continue;
+          final col = g.x.round().clamp(0, 6), row = g.y.round().clamp(0, 3);
+          final inside =
+              (g.x - col).abs() < 0.435 && (g.y - row).abs() < 0.435;
+          final id = row * 7 + col + 1;
+          final rgb = !inside
+              ? ColorSpace.srgb.labToLinear([96, 0, -1])
+              : hidden.contains(id)
+                  ? [0.35, 0.18, 0.12]
+                  : ColorSpace.srgb.labToLinear(ChartSpec.patches[id - 1].lab);
+          final light = 0.9 * math.exp(-shade * g.x / 6);
+          final e = [
+            for (final v in rgb)
+              (srgbTrc.toEncoded((v * light).clamp(0.0, 1.0)) * 255).round(),
+          ];
+          im.setPixelRgb(x, y, e[0], e[1], e[2]);
+        }
       }
-      final m = s / (w * h);
-      return math.sqrt(s2 / (w * h) - m * m);
+      return im;
     }
 
-    final before = [mean(0), mean(1), mean(2)], sd0 = chromaSd();
-    final nr = chromaDenoise(rgb, w, 0, 0, w, h, [1, 1, 1]);
-    expect(nr.radius, greaterThan(0));
-    expect(chromaSd(), lessThan(sd0 / 2));
-    for (var c = 0; c < 3; c++) {
-      expect(mean(c), closeTo(before[c], 0.002));
+    final loc = ChartLocation.fromCorners(const math.Point(250, 180),
+        const math.Point(640, 240), const math.Point(230, 390),
+        const math.Point(600, 420));
+
+    void expectFound(ChartLocation? found) {
+      expect(found, isNotNull);
+      for (var i = 0; i < 4; i++) {
+        expect(
+            found!.cornerCenters[i].distanceTo(loc.cornerCenters[i]),
+            lessThan(6));
+      }
     }
+
+    ColorProfile measure(img.Image im) => fitProfile(
+        samplePatches(PixelSource.image(im), loc, space: ColorSpace.srgb),
+        ColorSpace.srgb);
+
+    test('trouvée en perspective, avec deux cases cachées', () {
+      final im = draw(loc, hidden: {5, 16});
+      expectFound(locateChart(im, ColorSpace.srgb));
+      final p = measure(im);
+      final out = [
+        for (final r in p.report)
+          if (r.excluded != null) r.patch.id,
+      ];
+      expect(out, containsAll([5, 16]));
+      expect(p.warnings, isNotEmpty);
+    });
+
+    test('éclairage inégal compensé', () {
+      final im = draw(loc, shade: 0.7);
+      expectFound(locateChart(im, ColorSpace.srgb));
+      final p = measure(im);
+      expect(p.meanDeLeaveOneOut!, lessThan(2.5));
+      expect(p.reliability, Reliability.good);
+      expect(p.warnings.join(), contains('inégal'));
+    });
+
+    test('aucune mire : rien trouvé', () {
+      final im = img.Image(width: 400, height: 300)
+        ..clear(img.ColorRgb8(120, 110, 95));
+      expect(locateChart(im, ColorSpace.srgb), isNull);
+    });
+  });
+
+  test('Points alignés : pas de plantage de la recherche', () {
+    expect(
+        () => ChartLocation.fromCorners(const math.Point(0, 0),
+            const math.Point(1, 0), const math.Point(2, 0),
+            const math.Point(3, 0)),
+        throwsStateError);
+  });
+
+  test('Orientation : indices de lecture identiques à bakeOrientation', () {
+    final im = img.Image(width: 3, height: 2);
+    for (var i = 0; i < 6; i++) {
+      im.setPixelRgb(i % 3, i ~/ 3, i, 0, 0);
+    }
+    for (var o = 1; o <= 8; o++) {
+      final baked = img.bakeOrientation(
+          im.clone()..exif.imageIfd.orientation = o);
+      final u = uprightIndex(3, 2, o);
+      expect((u.width, u.height), (baked.width, baked.height));
+      for (var y = 0; y < u.height; y++) {
+        for (var x = 0; x < u.width; x++) {
+          expect(u.start + x * u.stepX + y * u.stepY, baked.getPixel(x, y).r,
+              reason: 'orientation $o');
+        }
+      }
+    }
+  });
+
+  test('Réduction de taille : moyenne exacte', () {
+    final im = img.Image(width: 7, height: 5);
+    for (final p in im) {
+      p
+        ..r = p.x * 30
+        ..g = p.y * 40
+        ..b = 90;
+    }
+    final s = shrink(im, 3, 2);
+    var r = 0.0, g = 0.0;
+    for (final p in s) {
+      r += p.r;
+      g += p.g;
+      expect(p.b, 90);
+    }
+    expect(r / 6, closeTo(90, 1));
+    expect(g / 6, closeTo(80, 1));
   });
 }

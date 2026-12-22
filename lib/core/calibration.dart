@@ -13,8 +13,35 @@ double _qi(double v) => v * v * v;
 Vec3 _q3(Vec3 v) => [_q(v[0]), _q(v[1]), _q(v[2])];
 Vec3 _qi3(Vec3 v) => [_qi(v[0]), _qi(v[1]), _qi(v[2])];
 
+/// Tone correction of one channel, in the cube-root domain.
+abstract interface class ToneCorrection {
+  double eval(double v);
+  Map<String, dynamic> toJson();
+
+  static ToneCorrection fromJson(Map<String, dynamic> j) =>
+      j.containsKey('gain')
+      ? LinearTone.fromJson(j)
+      : MonotoneCurve.fromJson(j);
+}
+
+/// Gain and offset on linear light: white balance, exposure and stray light
+/// of a RAW file, whose values are otherwise proportional to the light.
+class LinearTone implements ToneCorrection {
+  final double gain, offset;
+  const LinearTone(this.gain, this.offset);
+
+  @override
+  double eval(double v) => _q(gain * _qi(v) + offset);
+  @override
+  Map<String, dynamic> toJson() => {'gain': gain, 'offset': offset};
+  factory LinearTone.fromJson(Map<String, dynamic> j) => LinearTone(
+    (j['gain'] as num).toDouble(),
+    (j['offset'] as num).toDouble(),
+  );
+}
+
 /// Monotone cubic (Fritsch-Carlson) interpolation through (x, y) knots.
-class MonotoneCurve {
+class MonotoneCurve implements ToneCorrection {
   final List<double> x, y, m;
   MonotoneCurve._(this.x, this.y, this.m);
 
@@ -46,6 +73,7 @@ class MonotoneCurve {
     return MonotoneCurve._(xs, ys, m);
   }
 
+  @override
   double eval(double v) {
     final n = x.length;
     if (v <= x[0]) return y[0] + m[0] * (v - x[0]);
@@ -63,6 +91,7 @@ class MonotoneCurve {
         (t3 - t2) * hh * m[i + 1];
   }
 
+  @override
   Map<String, dynamic> toJson() => {'x': x, 'y': y};
   factory MonotoneCurve.fromJson(Map<String, dynamic> j) => MonotoneCurve(
     [for (final v in j['x'] as List) (v as num).toDouble()],
@@ -230,6 +259,9 @@ class PatchReport {
   final double deBefore, deAfter;
   final double? deLeaveOneOut;
   final bool clipped;
+
+  /// Why the patch was left out of the fit (reflection, shadow...), if so.
+  final String? excluded;
   PatchReport(
     this.patch,
     this.measuredLab,
@@ -238,8 +270,9 @@ class PatchReport {
     this.deBefore,
     this.deAfter,
     this.deLeaveOneOut,
-    this.clipped,
-  );
+    this.clipped, [
+    this.excluded,
+  ]);
 
   Map<String, dynamic> toJson() => {
     'id': patch.id,
@@ -251,9 +284,20 @@ class PatchReport {
     'dE2000After': _r1(deAfter),
     if (deLeaveOneOut != null) 'dE2000LeaveOneOut': _r1(deLeaveOneOut!),
     if (clipped) 'clipped': true,
+    'excluded': ?excluded,
   };
   static List<double> _r(Vec3 v) => [for (final x in v) _r1(x)];
   static double _r1(double x) => (x * 100).roundToDouble() / 100;
+}
+
+/// How far a measurement can be trusted.
+enum Reliability {
+  good('bonne'),
+  medium('moyenne'),
+  low('faible');
+
+  final String label;
+  const Reliability(this.label);
 }
 
 /// A colour correction measured on the chart. It works on linear light in
@@ -261,11 +305,11 @@ class PatchReport {
 /// other spaces are converted through XYZ.
 class ColorProfile {
   static const formatId = 'calibration-couleur/profil';
-  static const formatVersion = 1;
+  static const formatVersion = 2; // 2: gain and offset tones
 
   final String spaceName;
   final Mat3 spaceToXyz;
-  final List<MonotoneCurve> toneCurves; // per channel, cube-root domain
+  final List<ToneCorrection> toneCurves; // per channel, cube-root domain
   final Mat3 matrix; // rows sum to 1: keeps neutrals neutral
   final RbfField? local; // null: matrix only
   final List<PatchReport> report;
@@ -275,6 +319,13 @@ class ColorProfile {
   /// phone's JPEG processing changes colours before the profile applies.
   final String sourceKind;
   final DateTime created;
+
+  /// Trust in the measurement, and what lowers it ("reflet sur la case 7").
+  final Reliability? reliability;
+  final List<String> warnings;
+
+  /// Name given by the user.
+  final String? name;
 
   /// Accuracy summary read back from a saved profile.
   final Map<String, dynamic>? storedSummary;
@@ -293,23 +344,32 @@ class ColorProfile {
     this.sourceKind = 'jpeg',
     this.storedSummary,
     this.mix = CorrectionMix.full,
+    this.reliability,
+    this.warnings = const [],
+    this.name,
     DateTime? created,
   }) : created = created ?? DateTime.now();
 
-  /// Corrects one linear RGB triplet (profile space).
-  ColorProfile withMix(CorrectionMix m) => ColorProfile(
-    spaceName: spaceName,
-    spaceToXyz: spaceToXyz,
-    toneCurves: toneCurves,
-    matrix: matrix,
-    local: local,
-    report: report,
-    sourceName: sourceName,
-    sourceKind: sourceKind,
-    storedSummary: storedSummary,
-    mix: m,
-    created: created,
-  );
+  ColorProfile withMix(CorrectionMix m) => _copy(mix: m);
+  ColorProfile named(String? n) => _copy(name: n, rename: true);
+
+  ColorProfile _copy({CorrectionMix? mix, String? name, bool rename = false}) =>
+      ColorProfile(
+        spaceName: spaceName,
+        spaceToXyz: spaceToXyz,
+        toneCurves: toneCurves,
+        matrix: matrix,
+        local: local,
+        report: report,
+        sourceName: sourceName,
+        sourceKind: sourceKind,
+        storedSummary: storedSummary,
+        mix: mix ?? this.mix,
+        reliability: reliability,
+        warnings: warnings,
+        name: rename ? name : this.name,
+        created: created,
+      );
 
   /// Corrects one linear RGB triplet (profile space), with [mix] applied.
   /// [toXyz] / [fromXyz] convert profile linear RGB to and from XYZ D50.
@@ -336,13 +396,17 @@ class ColorProfile {
     return _qi3([qm[0] + r[0], qm[1] + r[1], qm[2] + r[2]]);
   }
 
+  Iterable<double> get _usedAfter =>
+      report.where((r) => r.excluded == null).map((r) => r.deAfter);
   double get meanDeAfter =>
-      report.map((r) => r.deAfter).reduce((a, b) => a + b) / report.length;
-  double get maxDeAfter => report.map((r) => r.deAfter).reduce(math.max);
+      _usedAfter.reduce((a, b) => a + b) / _usedAfter.length;
+  double get maxDeAfter => _usedAfter.reduce(math.max);
   double get meanDeBefore =>
       report.map((r) => r.deBefore).reduce((a, b) => a + b) / report.length;
   double? get meanDeLeaveOneOut {
-    final v = report.where((r) => r.deLeaveOneOut != null).toList();
+    final v = report
+        .where((r) => r.deLeaveOneOut != null && r.excluded == null)
+        .toList();
     if (v.isEmpty) return null;
     return v.map((r) => r.deLeaveOneOut!).reduce((a, b) => a + b) / v.length;
   }
@@ -354,6 +418,9 @@ class ColorProfile {
     'created': created.toIso8601String(),
     if (sourceName != null) 'source': sourceName,
     'sourceKind': sourceKind,
+    'name': ?name,
+    'reliability': ?reliability?.name,
+    if (warnings.isNotEmpty) 'warnings': warnings,
     'space': {'name': spaceName, 'toXyzD50': spaceToXyz},
     'toneCurves': [for (final c in toneCurves) c.toJson()],
     'matrix': matrix,
@@ -388,7 +455,7 @@ class ColorProfile {
       spaceToXyz: _mat(space['toXyzD50']),
       toneCurves: [
         for (final c in j['toneCurves'] as List)
-          MonotoneCurve.fromJson(c as Map<String, dynamic>),
+          ToneCorrection.fromJson(c as Map<String, dynamic>),
       ],
       matrix: _mat(j['matrix']),
       local: j['local'] == null
@@ -401,197 +468,437 @@ class ColorProfile {
       mix: j['mix'] == null
           ? CorrectionMix.full
           : CorrectionMix.fromJson(j['mix'] as Map<String, dynamic>),
+      reliability: Reliability.values.asNameMap()[j['reliability']],
+      warnings: [for (final w in j['warnings'] as List? ?? const []) '$w'],
+      name: j['name'] as String?,
       created: DateTime.tryParse(j['created'] as String? ?? ''),
     );
   }
 }
 
+/// Settings of one way of fitting the correction. The best one for a photo
+/// is chosen by leaving each colour out in turn (see [fitProfile]).
+class _Recipe {
+  final bool linearTone; // gain + offset, or a free curve per channel
+  final int terms; // of the global correction (see globalFeatures)
+  final double sigma, lambda; // of the local correction
+  final int light; // index in the list of light maps
+  const _Recipe(
+    this.linearTone,
+    this.terms,
+    this.sigma,
+    this.lambda,
+    this.light,
+  );
+}
+
+/// Measured colours and what they should be.
+class _FitData {
+  final List<Vec3> measured, target;
+  final ColorSpace space;
+  _FitData(this.measured, this.target, this.space);
+}
+
+/// One fitted correction.
+class _Fit {
+  final List<ToneCorrection> tones;
+  final Mat3 matrix;
+  final RbfField local;
+  _Fit(this.tones, this.matrix, this.local);
+
+  Vec3 apply(Vec3 l) {
+    final x = applyGlobal(matrix, [
+      for (var c = 0; c < 3; c++) _qi(tones[c].eval(_q(l[c]))),
+    ]);
+    final q = _q3(x);
+    final r = local.eval(q);
+    return _qi3([q[0] + r[0], q[1] + r[1], q[2] + r[2]]);
+  }
+}
+
+List<ToneCorrection> _fitTones(_FitData d, List<int> idx, bool linear) {
+  final greys = [
+    for (final i in idx)
+      if (ChartSpec.patches[i].isNeutral) i,
+  ];
+  return [
+    for (var c = 0; c < 3; c++)
+      linear && greys.length >= 3
+          ? _linearTone(d, greys, c)
+          : _curveTone(d, greys, c),
+  ];
+}
+
+ToneCorrection _linearTone(_FitData d, List<int> greys, int c) {
+  final rows = <List<double>>[], rhs = <double>[];
+  for (final i in greys) {
+    final t = d.target[i][c], w = 1 / (t + 0.03);
+    rows.add([d.measured[i][c] * w, w]);
+    rhs.add(t * w);
+  }
+  final s = leastSquares(rows, rhs, ridge: 1e-12);
+  return LinearTone(s[0], s[1]);
+}
+
+ToneCorrection _curveTone(_FitData d, List<int> greys, int c) {
+  final pts = <(double, double)>[(0, 0)];
+  for (final i in greys) {
+    pts.add((_q(d.measured[i][c]), _q(math.max(0, d.target[i][c]))));
+  }
+  pts.sort((a, b) => a.$1.compareTo(b.$1));
+  // Keep a strictly increasing sequence (drops noisy greys).
+  final xs = <double>[], ys = <double>[];
+  for (final (x, y) in pts) {
+    if (xs.isNotEmpty && (x <= xs.last + 1e-4 || y <= ys.last + 1e-4)) {
+      continue;
+    }
+    xs.add(x);
+    ys.add(y);
+  }
+  if (xs.last < 0.999 && ys.last < 0.999) {
+    xs.add(1);
+    ys.add(1);
+  }
+  return xs.length < 2 ? MonotoneCurve([0, 1], [0, 1]) : MonotoneCurve(xs, ys);
+}
+
+/// Anchors: black, white and the cube's primaries/secondaries keep the
+/// global correction, which stops the local correction from leaking to
+/// extreme colours.
+const _anchors = <Vec3>[
+  [0, 0, 0],
+  [1, 1, 1],
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [1, 1, 0],
+  [1, 0, 1],
+  [0, 1, 1],
+];
+
+_Fit _fitCorrection(_FitData d, List<int> idx, _Recipe r) {
+  final tones = _fitTones(d, idx, r.linearTone);
+  Vec3 tone(Vec3 l) => [
+    for (var c = 0; c < 3; c++) _qi(tones[c].eval(_q(l[c]))),
+  ];
+  final toned = {for (final i in idx) i: tone(d.measured[i])};
+
+  // Global matrix, rows summing to 1 so that greys stay grey.
+  final m = <List<double>>[];
+  for (var row = 0; row < 3; row++) {
+    final rows = <List<double>>[], rhs = <double>[];
+    for (final i in idx) {
+      final x = globalFeatures(toned[i]!, r.terms);
+      final last = x.length - 1;
+      final w = 1 / (_lum(d.space, d.target[i]).abs() + 0.05);
+      rows.add([for (var k = 0; k < last; k++) (x[k] - x[last]) * w]);
+      rhs.add((d.target[i][row] - x[last]) * w);
+    }
+    final a = leastSquares(rows, rhs, ridge: 1e-6);
+    m.add([...a, 1 - a.reduce((s, v) => s + v)]);
+  }
+
+  // Smooth local correction of what is left. lambda > 0: a patch is not
+  // followed exactly, as part of its error is noise, dirt or reflection.
+  final centers = <Vec3>[], res = <Vec3>[];
+  for (final i in idx) {
+    final c = _q3(applyGlobal(m, toned[i]!)), t = _q3(d.target[i]);
+    centers.add(c);
+    res.add([t[0] - c[0], t[1] - c[1], t[2] - c[2]]);
+  }
+  for (final a in _anchors) {
+    if (centers.any((c) => RbfField._d2(c, a) < r.sigma * r.sigma * 0.5)) {
+      continue;
+    }
+    centers.add(a);
+    res.add([0, 0, 0]);
+  }
+  return _Fit(tones, m, RbfField.fit(centers, res, r.sigma, r.lambda));
+}
+
+/// Error on each patch of [idx] when it is left out of the fit: what to
+/// expect on colours that are not on the chart.
+Map<int, double> _leaveOneOut(_FitData d, List<int> idx, _Recipe r) => {
+  for (final out in idx)
+    out: () {
+      final f = _fitCorrection(d, [
+        for (final i in idx)
+          if (i != out) i,
+      ], r);
+      return deltaE2000(
+        d.space.linearToLab(f.apply(d.measured[out])),
+        ChartSpec.patches[out].lab,
+      );
+    }(),
+};
+
+/// Relative light on each patch, from the white borders around it: a local
+/// linear regression of the log light, with weights fading over [reach]
+/// patches. With [coloured] false only the brightness varies.
+List<Vec3> _lightMap(List<BorderSample> borders, double reach, bool coloured) {
+  final logs = <Vec3>[];
+  for (final p in ChartSpec.patches) {
+    final v = <double>[];
+    for (var c = 0; c < 3; c++) {
+      final rows = <List<double>>[], rhs = <double>[];
+      for (final b in borders) {
+        final dx = b.col - p.col, dy = b.row - p.row;
+        final w = math.exp(-(dx * dx + dy * dy) / (4 * reach * reach));
+        if (w < 1e-4) continue;
+        rows.add([w, dx * w, dy * w]);
+        rhs.add(math.log(math.max(b.linear[c], 1e-5)) * w);
+      }
+      v.add(leastSquares(rows, rhs, ridge: 1e-6)[0]);
+    }
+    logs.add(
+      coloured ? v : List.filled(3, 0.29 * v[0] + 0.7 * v[1] + 0.01 * v[2]),
+    );
+  }
+  final mean = [
+    for (var c = 0; c < 3; c++)
+      logs.map((l) => l[c]).reduce((a, b) => a + b) / logs.length,
+  ];
+  return [
+    for (final l in logs)
+      [for (var c = 0; c < 3; c++) math.exp(l[c] - mean[c])],
+  ];
+}
+
 /// Fits a profile from measured chart patches.
 ///
-/// 1. Per-channel tone curves through the 7 neutral patches (exposure,
-///    white balance, contrast).
-/// 2. A 3x3 matrix (rows summing to 1, so greys stay grey) for the colours.
-/// 3. A smooth local correction (Gaussian RBF) that brings each patch onto
-///    its reference and fades out away from the chart's colours, so colours
-///    far from any patch keep the global correction only.
+/// 0. The light on the chart is evened out, from its white borders.
+/// 1. Per-channel tones through the neutral patches (exposure, white
+///    balance, contrast): gain and offset for a RAW file, curves for a JPEG.
+/// 2. A global correction whose rows sum to 1, so greys stay grey.
+/// 3. A smooth local correction (Gaussian RBF) that brings the patches close
+///    to their references and fades out away from the chart's colours.
+///
+/// Several settings of these steps are tried; the one that best predicts
+/// patches left out of the fit is kept. Patches that disagree strongly with
+/// all others (reflection, shadow, object in front) are left out.
 ColorProfile fitProfile(
   PatchSamples samples,
   ColorSpace space, {
   String? sourceName,
   String sourceKind = 'jpeg',
-  bool localCorrection = true,
-  int globalTerms = 6,
 }) {
   final patches = ChartSpec.patches;
-  final measured = [for (final s in samples.rgb) space.encodedToLinear(s)];
+  final raw = [for (final s in samples.rgb) space.encodedToLinear(s)];
   final target = [for (final p in patches) space.labToLinear(p.lab)];
 
-  // 1. Tone curves on neutrals, in the cube-root domain.
-  final curves = <MonotoneCurve>[];
-  for (var c = 0; c < 3; c++) {
-    final pts = <(double, double)>[(0, 0)];
-    for (final p in patches.where((p) => p.isNeutral)) {
-      if (samples.clipped[p.id - 1]) continue;
-      pts.add((
-        _q(measured[p.id - 1][c]),
-        _q(math.max(0, target[p.id - 1][c])),
-      ));
-    }
-    pts.sort((a, b) => a.$1.compareTo(b.$1));
-    // Keep a strictly increasing sequence (drops noisy / clipped greys).
-    final xs = <double>[], ys = <double>[];
-    for (final (x, y) in pts) {
-      if (xs.isNotEmpty && (x <= xs.last + 1e-4 || y <= ys.last + 1e-4)) {
-        continue;
+  // Light maps to choose from: none, then from the white borders.
+  final lights = <List<Vec3>?>[null];
+  if (samples.borders.length >= 30) {
+    for (final (reach, coloured) in const [
+      (0.5, false),
+      (0.8, false),
+      (0.8, true),
+    ]) {
+      try {
+        lights.add(_lightMap(samples.borders, reach, coloured));
+      } on StateError {
+        // Unusable borders: keep the light as it is.
       }
-      xs.add(x);
-      ys.add(y);
     }
-    if (xs.last < 0.999 && ys.last < 0.999) {
-      xs.add(1);
-      ys.add(1);
-    }
-    if (xs.length < 2) {
-      xs
-        ..clear()
-        ..addAll([0, 1]);
-      ys
-        ..clear()
-        ..addAll([0, 1]);
-    }
-    curves.add(MonotoneCurve(xs, ys));
   }
-  Vec3 tone(Vec3 l) => [
-    _qi(curves[0].eval(_q(l[0]))),
-    _qi(curves[1].eval(_q(l[1]))),
-    _qi(curves[2].eval(_q(l[2]))),
+  final data = [
+    for (final l in lights)
+      _FitData(
+        [
+          for (var i = 0; i < raw.length; i++)
+            l == null
+                ? raw[i]
+                : [for (var c = 0; c < 3; c++) raw[i][c] / l[i][c]],
+        ],
+        target,
+        space,
+      ),
   ];
-  final toned = [for (final m in measured) tone(m)];
 
   final usable = [
     for (var i = 0; i < patches.length; i++)
       if (!samples.clipped[i]) i,
   ];
-
-  Mat3 fitMatrix(List<int> idx) {
-    final m = <List<double>>[];
-    for (var r = 0; r < 3; r++) {
-      final rows = <List<double>>[];
-      final rhs = <double>[];
-      for (final i in idx) {
-        final x = globalFeatures(toned[i], globalTerms);
-        final last = x.length - 1;
-        final wgt = 1 / (_lum(space, target[i]).abs() + 0.05);
-        rows.add([for (var k = 0; k < last; k++) (x[k] - x[last]) * wgt]);
-        rhs.add((target[i][r] - x[last]) * wgt);
-      }
-      final a = leastSquares(rows, rhs, ridge: 1e-6);
-      m.add([...a, 1 - a.reduce((s, v) => s + v)]);
-    }
-    return m;
+  if (usable.length < 12) {
+    throw StateError('trop de cases saturées sur la mire');
+  }
+  double score(Map<int, double> loo) {
+    final e = [
+      for (final x in loo.entries)
+        if (!patches[x.key].isNeutral) x.value,
+    ];
+    return e.reduce((a, b) => a + b) / e.length;
   }
 
-  // Anchors: black, white and the cube's primaries/secondaries keep the
-  // global correction, which stops the local correction from leaking to
-  // extreme colours.
-  const anchors = <Vec3>[
-    [0, 0, 0],
-    [1, 1, 1],
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-    [1, 1, 0],
-    [1, 0, 1],
-    [0, 1, 1],
+  // Coordinate search: light and tone first, then the smoothing.
+  (_Recipe, Map<int, double>) choose() {
+    final isRaw = sourceKind == 'raw';
+    late _Recipe best;
+    late Map<int, double> bestLoo;
+    var bestScore = double.infinity;
+    void attempt(_Recipe r) {
+      final Map<int, double> loo;
+      try {
+        loo = _leaveOneOut(data[r.light], usable, r);
+      } on StateError {
+        return;
+      }
+      final s = score(loo);
+      // A later recipe must be clearly better, not better by luck.
+      if (s.isFinite && s < bestScore * (bestScore.isFinite ? 0.98 : 1)) {
+        best = r;
+        bestLoo = loo;
+        bestScore = s;
+      }
+    }
+
+    for (var l = 0; l < data.length; l++) {
+      for (final terms in const [6, 3]) {
+        attempt(_Recipe(isRaw, terms, 0.35, 0.1, l));
+        attempt(_Recipe(!isRaw, terms, 0.35, 0.1, l));
+      }
+    }
+    if (!bestScore.isFinite) throw StateError('mire inexploitable');
+    final b = best;
+    for (final (sigma, lambda) in const [
+      (0.35, 0.03),
+      (0.22, 0.1),
+      (0.22, 0.03),
+      (0.35, 0.4),
+    ]) {
+      attempt(_Recipe(b.linearTone, b.terms, sigma, lambda, b.light));
+    }
+    return (best, bestLoo);
+  }
+
+  var (recipe, loo) = choose();
+  final excluded = <int, String>{};
+  while (excluded.length < 5 && usable.length > 16) {
+    final errors = loo.values.toList()..sort();
+    final median = errors[errors.length ~/ 2];
+    final worst = loo.entries.reduce((a, b) => a.value >= b.value ? a : b);
+    // Blue is alone at its end of the chart: left out, it is badly predicted
+    // even when nothing is wrong with it.
+    final limit = worst.key == 0 ? 25.0 : 15.0;
+    if (worst.value < math.max(limit, 4 * median)) break;
+    final i = worst.key;
+    usable.remove(i);
+    final f = _fitCorrection(data[recipe.light], usable, recipe);
+    final got = space.linearToLab(f.apply(data[recipe.light].measured[i]));
+    excluded[i] = _oddity(got, patches[i].lab);
+    (recipe, loo) = choose();
+  }
+
+  final d = data[recipe.light];
+  final fit = _fitCorrection(d, usable, recipe);
+  final report = <PatchReport>[
+    for (var i = 0; i < patches.length; i++)
+      () {
+        final p = patches[i];
+        final mLab = space.linearToLab(raw[i]);
+        final cLab = space.linearToLab(fit.apply(d.measured[i]));
+        return PatchReport(
+          p,
+          mLab,
+          cLab,
+          p.lab,
+          deltaE2000(mLab, p.lab),
+          deltaE2000(cLab, p.lab),
+          p.isNeutral ? null : loo[i],
+          samples.clipped[i],
+          excluded[i],
+        );
+      }(),
   ];
 
-  RbfField? fitLocal(Mat3 m, List<int> idx, double sigma) {
-    final centers = <Vec3>[];
-    final res = <Vec3>[];
-    for (final i in idx) {
-      final c = _q3(applyGlobal(m, toned[i]));
-      final t = _q3(target[i]);
-      centers.add(c);
-      res.add([t[0] - c[0], t[1] - c[1], t[2] - c[2]]);
-    }
-    for (final a in anchors) {
-      if (centers.any((c) => RbfField._d2(c, a) < sigma * sigma * 0.5)) {
-        continue;
-      }
-      centers.add(a);
-      res.add([0, 0, 0]);
-    }
-    return RbfField.fit(centers, res, sigma, 1e-3);
-  }
-
-  Vec3 apply(Mat3 m, RbfField? f, Vec3 t) {
-    final x = applyGlobal(m, t);
-    if (f == null) return x;
-    final q = _q3(x);
-    final r = f.eval(q);
-    return _qi3([q[0] + r[0], q[1] + r[1], q[2] + r[2]]);
-  }
-
-  final matrix = fitMatrix(usable);
-
-  // Choose the width of the local correction by leave-one-out on the colour
-  // patches: the error on a patch left out of the fit is what to expect on
-  // colours between the patches.
-  double? bestSigma;
-  var bestLoo = double.infinity;
-  final looBySigma = <double, List<double>>{};
-  if (localCorrection) {
-    final chromatic = usable.where((i) => !patches[i].isNeutral).toList();
-    for (final sigma in const [0.08, 0.12, 0.18, 0.25, 0.35]) {
-      final errs = <double>[];
-      for (final out in chromatic) {
-        final idx = usable.where((i) => i != out).toList();
-        final m = fitMatrix(idx);
-        final f = fitLocal(m, idx, sigma);
-        final got = space.linearToLab(apply(m, f, toned[out]));
-        errs.add(deltaE2000(got, patches[out].lab));
-      }
-      final mean = errs.reduce((a, b) => a + b) / errs.length;
-      looBySigma[sigma] = errs;
-      if (mean < bestLoo) {
-        bestLoo = mean;
-        bestSigma = sigma;
-      }
-    }
-  }
-  final local = bestSigma == null ? null : fitLocal(matrix, usable, bestSigma);
-
-  final chromaticOrder = usable.where((i) => !patches[i].isNeutral).toList();
-  final report = <PatchReport>[];
-  for (var i = 0; i < patches.length; i++) {
-    final p = patches[i];
-    final mLab = space.linearToLab(measured[i]);
-    final cLab = space.linearToLab(apply(matrix, local, toned[i]));
-    final k = chromaticOrder.indexOf(i);
-    report.add(
-      PatchReport(
-        p,
-        mLab,
-        cLab,
-        p.lab,
-        deltaE2000(mLab, p.lab),
-        deltaE2000(cLab, p.lab),
-        (bestSigma != null && k >= 0) ? looBySigma[bestSigma]![k] : null,
-        samples.clipped[i],
-      ),
-    );
-  }
-
+  final (reliability, warnings) = _judge(samples, score(loo), excluded);
   return ColorProfile(
     spaceName: space.name,
     spaceToXyz: space.toXyz,
-    toneCurves: curves,
-    matrix: matrix,
-    local: local,
+    toneCurves: fit.tones,
+    matrix: fit.matrix,
+    local: fit.local,
     report: report,
     sourceName: sourceName,
     sourceKind: sourceKind,
+    reliability: reliability,
+    warnings: warnings,
   );
+}
+
+/// What probably happened to a patch seen as [got] instead of [ref]: light
+/// added to it, light missing, or another colour in front.
+String _oddity(Vec3 got, Vec3 ref) {
+  final l = got[0] - ref[0];
+  final share = math.max(got[1].abs(), got[2].abs());
+  final k = labToXyz(got)[1] / labToXyz(ref)[1];
+  // Same surface with more or less light: only the lightness changes much.
+  final hue = math.sqrt(
+    math.pow(got[1] - ref[1], 2) + math.pow(got[2] - ref[2], 2),
+  );
+  if (l > 5 && k > 1.2 && share < 25) return 'reflet';
+  if (l < -5 && hue < 1.5 * l.abs()) return 'ombre';
+  return 'couleur masquée';
+}
+
+/// Trust in a measurement, from the error on colours left out and from what
+/// was seen on the chart. The reasons are shown to the user.
+(Reliability, List<String>) _judge(
+  PatchSamples s,
+  double error,
+  Map<int, String> excluded,
+) {
+  final why = <String>[];
+  var level = error <= 4.5 ? 0 : (error <= 8 ? 1 : 2);
+  String cases(Iterable<int> ids) {
+    final l = [for (final i in ids) i + 1]..sort();
+    return l.length == 1 ? 'la case ${l.first}' : 'les cases ${l.join(', ')}';
+  }
+
+  for (final (kind, text) in const [
+    ('reflet', 'Reflet'),
+    ('ombre', 'Ombre ou objet'),
+    ('couleur masquée', 'Objet ou salissure'),
+  ]) {
+    final ids = excluded.keys.where((k) => excluded[k] == kind);
+    if (ids.isNotEmpty) why.add('$text sur ${cases(ids)}, non utilisé');
+  }
+  if (excluded.length >= 2) level = math.max(level, 1);
+  if (excluded.length >= 4) level = 2;
+
+  final clipped = [
+    for (var i = 0; i < s.clipped.length; i++)
+      if (s.clipped[i]) i,
+  ];
+  if (clipped.isNotEmpty) {
+    why.add(
+      'Trop clair : ${cases(clipped)} ${clipped.length == 1 ? 'est saturée' : 'sont saturées'}',
+    );
+    if (clipped.length >= 3) level = math.max(level, 1);
+  }
+  if (s.borders.isNotEmpty) {
+    final g = [for (final b in s.borders) b.linear[1]]..sort();
+    final lo = g[g.length ~/ 20], hi = g[g.length - 1 - g.length ~/ 20];
+    if (lo > 0 && hi / lo > 1.4) {
+      why.add(
+        'Éclairage inégal sur la mire (écart de ${((1 - lo / hi) * 100).round()} %), compensé',
+      );
+      if (hi / lo > 2.5) level = math.max(level, 1);
+    }
+  }
+  if (s.pitch < 18) {
+    why.add('Mire très petite dans la photo');
+    level = math.max(level, 1);
+  } else if (s.edgeWidth > 0.12) {
+    why.add('Mire floue');
+    level = math.max(level, 1);
+  }
+  if (level > 0 && why.isEmpty) {
+    why.add(
+      'Les couleurs de la mire se corrigent mal ensemble : lumières de couleurs différentes ou photo très sombre',
+    );
+  }
+  return (Reliability.values[level], why);
 }
 
 double _lum(ColorSpace s, Vec3 l) =>

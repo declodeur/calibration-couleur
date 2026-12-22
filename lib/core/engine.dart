@@ -6,17 +6,20 @@ import 'package:image/image.dart' as img;
 
 import 'calibration.dart';
 import 'color_space.dart';
+import 'denoise.dart';
 import 'detection.dart';
 import 'dng.dart';
 import 'icc_writer.dart';
 import 'jpeg_io.dart';
 import 'linalg.dart';
+import 'patch_detection.dart';
 import 'tiff.dart';
 
 export 'calibration.dart';
 export 'chart.dart';
 export 'color_space.dart';
 export 'detection.dart';
+export 'denoise.dart' show NoiseSettings;
 export 'dng.dart' show isDng, proPhoto, proPhotoLinear, RawImage;
 export 'jpeg_io.dart';
 
@@ -29,32 +32,42 @@ class Photo {
   final Uint8List bytes;
   final img.Image image;
 
-  /// Higher-precision copy used to sample the chart (16-bit for RAW).
-  final img.Image sampleImage;
   final JpegMetadata? metadata;
   final RawImage? raw;
   final ColorSpace space;
   final bool spaceFromIcc;
   final String? name;
 
-  Photo._(this.bytes, this.image, this.sampleImage, this.metadata, this.raw,
-      this.space, this.spaceFromIcc, this.name);
+  Photo._(this.bytes, this.image, this.metadata, this.raw, this.space,
+      this.spaceFromIcc, this.name);
 
   bool get isRaw => raw != null;
 
-  factory Photo.decode(Uint8List bytes, {String? name}) {
+  /// Pixels to measure the chart on: 16 bits for a RAW file.
+  PixelSource get pixels =>
+      raw == null ? PixelSource.image(image) : _rawPixels(raw!);
+
+  /// Opens a photo. With [workers] > 1 a RAW file is developed on several
+  /// processor cores.
+  static Future<Photo> decode(Uint8List bytes,
+      {String? name,
+      NoiseSettings noise = NoiseSettings.auto,
+      int workers = 1}) async {
     if (isDng(bytes)) {
-      final raw = developDng(bytes);
-      return Photo._(bytes, rawWorkingImage(raw), rawWorkingImage(raw, bits16: true),
-          null, raw, proPhoto, true, name);
+      final raw = await developDng(bytes, noise: noise, workers: workers);
+      return Photo._(
+          bytes, rawWorkingImage(raw), null, raw, proPhoto, true, name);
     }
     final meta = JpegMetadata.read(bytes);
     final icc = meta.iccProfile;
     final parsed = icc == null ? null : ColorSpace.fromIcc(icc);
-    final image = decodeJpeg(bytes);
-    return Photo._(bytes, image, image, meta, null,
+    return Photo._(bytes, decodeJpeg(bytes), meta, null,
         parsed ?? ColorSpace.srgb, parsed != null, name);
   }
+
+  /// The same RAW photo developed with another noise reduction.
+  Future<Photo> withNoise(NoiseSettings noise, {int workers = 1}) =>
+      decode(bytes, name: name, noise: noise, workers: workers);
 }
 
 /// 16-bit linear -> encoded value (0..1) table for [space].
@@ -66,26 +79,55 @@ Float32List encodeTable16(ColorSpace space) {
   return t;
 }
 
-/// Upright ProPhoto (gamma 1.8) copy of a developed RAW image, 8 or 16 bits.
-img.Image rawWorkingImage(RawImage raw, {bool bits16 = false}) {
-  final enc = encodeTable16(proPhoto);
-  if (bits16) {
-    final im = img.Image(
-        width: raw.width, height: raw.height, format: img.Format.uint16);
-    final px = im.buffer.asUint16List();
-    for (var i = 0; i < raw.rgb.length; i++) {
-      px[i] = (enc[raw.rgb[i]] * 65535 + 0.5).toInt();
+/// Where a pixel of the upright image is in the stored data, for an EXIF
+/// orientation: index = start + x * stepX + y * stepY.
+({int width, int height, int start, int stepX, int stepY}) uprightIndex(
+    int w, int h, int orientation) {
+  final o = orientation < 1 || orientation > 8 ? 1 : orientation;
+  final last = w * h - 1;
+  return switch (o) {
+    1 => (width: w, height: h, start: 0, stepX: 1, stepY: w),
+    2 => (width: w, height: h, start: w - 1, stepX: -1, stepY: w),
+    3 => (width: w, height: h, start: last, stepX: -1, stepY: -w),
+    4 => (width: w, height: h, start: last - w + 1, stepX: 1, stepY: -w),
+    5 => (width: h, height: w, start: 0, stepX: w, stepY: 1),
+    6 => (width: h, height: w, start: last - w + 1, stepX: -w, stepY: 1),
+    7 => (width: h, height: w, start: last, stepX: -w, stepY: -1),
+    _ => (width: h, height: w, start: w - 1, stepX: w, stepY: -1),
+  };
+}
+
+PixelSource _rawPixels(RawImage raw) {
+  final u = uprightIndex(raw.width, raw.height, raw.orientation);
+  final trc = proPhoto.trc[0];
+  return PixelSource(u.width, u.height, 0.994, (x, y, out) {
+    final o = (u.start + x * u.stepX + y * u.stepY) * 3;
+    for (var c = 0; c < 3; c++) {
+      out[c] = trc.toEncoded(raw.rgb[o + c] / 65535);
     }
-    im.exif.imageIfd.orientation = raw.orientation;
-    return img.bakeOrientation(im);
+  });
+}
+
+/// Upright 8-bit ProPhoto (gamma 1.8) copy of a developed RAW image.
+img.Image rawWorkingImage(RawImage raw) {
+  final enc = encodeTable16(proPhoto);
+  final to8 = Uint8List(65536);
+  for (var i = 0; i < 65536; i++) {
+    to8[i] = (enc[i] * 255 + 0.5).toInt();
   }
-  final im = img.Image(width: raw.width, height: raw.height);
+  final u = uprightIndex(raw.width, raw.height, raw.orientation);
+  final im = img.Image(width: u.width, height: u.height);
   final px = im.buffer.asUint8List();
-  for (var i = 0; i < raw.rgb.length; i++) {
-    px[i] = (enc[raw.rgb[i]] * 255 + 0.5).toInt();
+  var p = 0;
+  for (var y = 0; y < u.height; y++) {
+    var o = (u.start + y * u.stepY) * 3;
+    for (var x = 0; x < u.width; x++, o += u.stepX * 3) {
+      px[p++] = to8[raw.rgb[o]];
+      px[p++] = to8[raw.rgb[o + 1]];
+      px[p++] = to8[raw.rgb[o + 2]];
+    }
   }
-  im.exif.imageIfd.orientation = raw.orientation;
-  return img.bakeOrientation(im);
+  return im;
 }
 
 /// Chart found and profile measured on a photo.
@@ -100,21 +142,27 @@ ChartMeasurement _measure(ChartLocation loc, PatchSamples s, Photo photo) =>
     ChartMeasurement(loc, s, fitProfile(s, photo.space,
         sourceName: photo.name, sourceKind: photo.isRaw ? 'raw' : 'jpeg'));
 
+/// Finds the chart in an image. Two methods complete each other: squares on
+/// a white border first, then areas without edges.
+ChartLocation? locateChart(img.Image image, ColorSpace space,
+    {bool lenient = false}) {
+  final d = detectChartByPatches(image, space, accept: lenient ? 12 : 9);
+  if (d != null) return d.location;
+  final other = detectChartCandidates(image, maxSide: lenient ? 2000 : 1400);
+  return chooseBestPlacement(
+          other.candidates, (c) => samplePatches(PixelSource.image(image), c), space,
+          lenient: lenient)
+      ?.$1;
+}
+
 /// Finds the chart automatically and fits a profile. Null if not found.
 ChartMeasurement? measureChart(Photo photo) {
-  (ChartLocation, PatchSamples)? best;
-  // A small chart in a large photo needs a finer search.
-  for (final side in const [1400, 2800]) {
-    final det = detectChartCandidates(photo.image, maxSide: side);
-    best = chooseBestPlacement(
-        det.candidates, (c) => samplePatches(photo.sampleImage, c), photo.space);
-    if (best != null) break;
-    if (math.max(photo.image.width, photo.image.height) <= side) break;
-  }
-  if (best == null) return null;
-  final (loc, samples) = best;
-  return _measure(loc, samples, photo);
+  final loc = locateChart(photo.image, photo.space);
+  return loc == null ? null : _measureAt(loc, photo);
 }
+
+ChartMeasurement _measureAt(ChartLocation loc, Photo photo) => _measure(
+    loc, samplePatches(photo.pixels, loc, space: photo.space), photo);
 
 /// Searches the chart only inside a zone the user drew around it, or the
 /// part of the photo they zoomed on (image pixels, upright). The zone is
@@ -127,28 +175,14 @@ ChartMeasurement? measureChartIn(Photo photo, math.Rectangle<double> zone) {
   final y0 = math.max(0, (zone.top - my).floor());
   final x1 = math.min(im.width, (zone.left + zone.width + mx).ceil());
   final y1 = math.min(im.height, (zone.top + zone.height + my).ceil());
-  if (x1 - x0 < 16 || y1 - y0 < 16) return null;
+  if (x1 - x0 < 24 || y1 - y0 < 24) return null;
   final crop = img.copyCrop(im, x: x0, y: y0, width: x1 - x0, height: y1 - y0);
-  math.Point<double> moved(math.Point<double> p) =>
-      math.Point(p.x + x0, p.y + y0);
-  (ChartLocation, PatchSamples)? best;
-  for (final side in const [1400, 2800]) {
-    final det = detectChartCandidates(crop, maxSide: side);
-    final placed = [
-      for (final c in det.candidates)
-        ChartLocation.fromCorners(moved(c.cornerCenters[0]),
-            moved(c.cornerCenters[1]), moved(c.cornerCenters[2]),
-            moved(c.cornerCenters[3])),
-    ];
-    best = chooseBestPlacement(
-        placed, (c) => samplePatches(photo.sampleImage, c), photo.space,
-        lenient: true);
-    if (best != null) break;
-    if (math.max(crop.width, crop.height) <= side) break;
-  }
-  if (best == null) return null;
-  final (loc, samples) = best;
-  return _measure(loc, samples, photo);
+  final found = locateChart(crop, photo.space, lenient: true);
+  if (found == null) return null;
+  final c = [
+    for (final p in found.cornerCenters) math.Point(p.x + x0, p.y + y0),
+  ];
+  return _measureAt(ChartLocation.fromCorners(c[0], c[1], c[2], c[3]), photo);
 }
 
 /// Fits a profile with the chart placed by hand (centres of the corner
@@ -156,8 +190,7 @@ ChartMeasurement? measureChartIn(Photo photo, math.Rectangle<double> zone) {
 ChartMeasurement measureChartAt(Photo photo, List<math.Point<double>> corners) {
   final loc =
       ChartLocation.fromCorners(corners[0], corners[1], corners[2], corners[3]);
-  final samples = samplePatches(photo.sampleImage, loc);
-  return _measure(loc, samples, photo);
+  return _measureAt(loc, photo);
 }
 
 /// A colour transform baked into a 3D lookup table: encoded [inSpace] ->
@@ -259,6 +292,18 @@ class Lut3d {
     }
   }
 
+  /// Applies the table to encoded 16-bit RGB pixels, 8-bit output.
+  void applyRgb16(Uint16List src, Uint8List out) {
+    final res = Float64List(3);
+    const k = 1 / 65535;
+    for (var p = 0; p < src.length; p += 3) {
+      _lookup(src[p] * k, src[p + 1] * k, src[p + 2] * k, res);
+      out[p] = (res[0] * 255 + 0.5).toInt().clamp(0, 255);
+      out[p + 1] = (res[1] * 255 + 0.5).toInt().clamp(0, 255);
+      out[p + 2] = (res[2] * 255 + 0.5).toInt().clamp(0, 255);
+    }
+  }
+
   /// Applies the table to 16-bit linear pixels, encoded for the table's
   /// input space by [inEncode]; writes 16-bit or 8-bit encoded output.
   void applyLinear16(Uint16List src, Float32List inEncode,
@@ -280,6 +325,12 @@ class Lut3d {
 /// [outSpace] (the same space by default). A null profile only converts.
 img.Image correctImage(img.Image src, ColorSpace space, ColorProfile? profile,
     {ColorSpace? outSpace}) {
+  if (src.format == img.Format.uint16) {
+    final out = img.Image(width: src.width, height: src.height);
+    Lut3d.build(profile, space, outSpace ?? space, size: 49)
+        .applyRgb16(src.buffer.asUint16List(), out.buffer.asUint8List());
+    return out;
+  }
   final out = src.clone();
   if (profile == null && (outSpace == null || identical(outSpace, space))) {
     return out;
@@ -291,9 +342,9 @@ img.Image correctImage(img.Image src, ColorSpace space, ColorProfile? profile,
 
 /// Corrects a JPEG file: same size, same metadata and ICC profile, new
 /// colours.
-Uint8List correctJpeg(Uint8List jpeg, ColorProfile profile,
-    {int quality = 95}) {
-  final photo = Photo.decode(jpeg);
+Future<Uint8List> correctJpeg(Uint8List jpeg, ColorProfile profile,
+    {int quality = 95}) async {
+  final photo = await Photo.decode(jpeg);
   final corrected = correctImage(photo.image, photo.space, profile);
   return encodeJpegLike(corrected, jpeg, quality: quality);
 }
@@ -417,14 +468,41 @@ OutIfd _metadataFromDng(TiffIfd ifd0) {
   return OutIfd(main);
 }
 
-/// Downscaled copy for display.
-img.Image makePreview(img.Image src, {int maxSide = 2048}) {
-  final s = maxSide / math.max(src.width, src.height);
-  if (s >= 1) return src;
-  return img.copyResize(src,
-      width: (src.width * s).round(),
-      height: (src.height * s).round(),
-      interpolation: img.Interpolation.average);
+/// Downscaled copy for display: 8 bits, or 16 bits for a RAW file so that a
+/// strong brightening does not show steps.
+img.Image makePreview(Photo photo, {int maxSide = 2048}) {
+  final raw = photo.raw;
+  final im = photo.image;
+  final s = maxSide / math.max(im.width, im.height);
+  int side(int v) => s >= 1 ? v : math.max(1, (v * s).round());
+  if (raw == null) {
+    return s >= 1 ? im : shrink(im, side(im.width), side(im.height));
+  }
+  // Averaged in linear light, then encoded.
+  final stored = img.Image.fromBytes(
+      width: raw.width,
+      height: raw.height,
+      bytes: raw.rgb.buffer,
+      format: img.Format.uint16);
+  final small = s >= 1
+      ? stored
+      : shrink(stored, side(raw.width), side(raw.height));
+  final src = small.buffer.asUint16List();
+  final enc = encodeTable16(proPhoto);
+  final u = uprightIndex(small.width, small.height, raw.orientation);
+  final out =
+      img.Image(width: u.width, height: u.height, format: img.Format.uint16);
+  final px = out.buffer.asUint16List();
+  var p = 0;
+  for (var y = 0; y < u.height; y++) {
+    var o = (u.start + y * u.stepY) * 3;
+    for (var x = 0; x < u.width; x++, o += u.stepX * 3) {
+      for (var c = 0; c < 3; c++) {
+        px[p++] = (enc[src[o + c]] * 65535 + 0.5).toInt();
+      }
+    }
+  }
+  return out;
 }
 
 /// Display colour (8-bit sRGB) of a Lab value, for swatches.

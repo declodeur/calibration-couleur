@@ -2,6 +2,48 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/engine.dart';
 
+/// "Fiabilité bonne", with what lowers it underneath.
+class ReliabilityNote extends StatelessWidget {
+  final ColorProfile profile;
+  const ReliabilityNote({super.key, required this.profile});
+
+  static Color color(Reliability r) => switch (r) {
+    Reliability.good => const Color(0xFF7EE2A8),
+    Reliability.medium => const Color(0xFFFFC46B),
+    Reliability.low => const Color(0xFFFF9A8B),
+  };
+  static IconData icon(Reliability r) => switch (r) {
+    Reliability.good => Icons.check_circle_outline,
+    Reliability.medium => Icons.info_outline,
+    Reliability.low => Icons.warning_amber,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final r = profile.reliability;
+    if (r == null) return const SizedBox();
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon(r), size: 20, color: color(r)),
+            const SizedBox(width: 8),
+            Text('Fiabilité ${r.label}', style: theme.textTheme.titleMedium),
+          ],
+        ),
+        for (final w in profile.warnings)
+          Padding(
+            padding: const EdgeInsets.only(left: 28, top: 2),
+            child: Text('$w.', style: theme.textTheme.bodyMedium),
+          ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
 /// Accuracy of the profile, patch by patch (CIEDE2000).
 class ReportSheet extends StatelessWidget {
   final ColorProfile profile;
@@ -23,6 +65,7 @@ class ReportSheet extends StatelessWidget {
         children: [
           Text('Précision du profil', style: theme.textTheme.titleLarge),
           const SizedBox(height: 8),
+          ReliabilityNote(profile: profile),
           if (r.isEmpty && summary == null)
             const Text('Ce profil a été chargé sans rapport de mesure.'),
           if (r.isEmpty && summary != null)
@@ -33,7 +76,7 @@ class ReportSheet extends StatelessWidget {
             ),
           if (r.isNotEmpty) ...[
             Text(
-              'ΔE2000 moyen sur les 28 patchs : '
+              'ΔE2000 moyen sur les patchs : '
               '${profile.meanDeBefore.toStringAsFixed(1)} avant, '
               '${profile.meanDeAfter.toStringAsFixed(2)} après '
               '(max ${profile.maxDeAfter.toStringAsFixed(2)}).',
@@ -96,7 +139,12 @@ class ReportSheet extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        p.patch.name + (p.clipped ? ' (écrêté)' : ''),
+                        p.patch.name +
+                            (p.clipped
+                                ? ' (écrêté)'
+                                : p.excluded != null
+                                ? ' (non utilisé)'
+                                : ''),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -190,6 +238,7 @@ class ReportDialog extends StatelessWidget {
                   ),
                 ],
               ),
+              ReliabilityNote(profile: profile),
               if (r.isEmpty)
                 const Text('Ce profil a été chargé sans rapport de mesure.')
               else ...[
@@ -255,7 +304,11 @@ class ReportDialog extends StatelessWidget {
                                       ),
                                       Text(
                                         '${_n(p.deBefore, 1)} → ${_n(p.deAfter, 2)}'
-                                        '${p.clipped ? ' · écrêté' : ''}',
+                                        '${p.clipped
+                                            ? ' · écrêté'
+                                            : p.excluded != null
+                                            ? ' · non utilisé'
+                                            : ''}',
                                         style: tab,
                                       ),
                                     ],

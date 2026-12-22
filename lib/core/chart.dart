@@ -17,7 +17,12 @@ class ChartPatch {
   int get col => (id - 1) % 7;
   bool get isNeutral => id >= 22;
 
-  Vec3 get lab => ColorSpace.adobeRgb.linearToLab(
+  /// Reference colour (CIE Lab, D50).
+  Vec3 get lab => _labs[id - 1];
+  static final List<Vec3> _labs = [
+    for (final p in ChartSpec.patches) p._computeLab(),
+  ];
+  Vec3 _computeLab() => ColorSpace.adobeRgb.linearToLab(
       ColorSpace.adobeRgb.encodedToLinear([for (final v in rgb98) v / 255]));
 }
 

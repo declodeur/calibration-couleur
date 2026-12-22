@@ -12,7 +12,7 @@ Future<void> main(List<String> args) async {
   final sw = Stopwatch()..start();
   if (args.length == 3 && args[0] == 'measure') {
     final bytes = File(args[1]).readAsBytesSync();
-    final photo = Photo.decode(bytes, name: args[1]);
+    final photo = await Photo.decode(bytes, name: args[1]);
     final m = measureChart(photo);
     if (m == null) {
       stderr.writeln('Mire non trouvée');
@@ -37,13 +37,13 @@ Future<void> main(List<String> args) async {
     final bytes = File(args[2]).readAsBytesSync();
     final Uint8List out;
     if (isDng(bytes)) {
-      final photo = Photo.decode(bytes);
+      final photo = await Photo.decode(bytes);
       out = correctRaw(photo.raw!, profile,
           args[3].toLowerCase().endsWith('.tif') || args[3].toLowerCase().endsWith('.tiff')
               ? RawOutput.tiff16AdobeRgb
               : RawOutput.jpegSrgb);
     } else {
-      out = correctJpeg(bytes, profile);
+      out = await correctJpeg(bytes, profile);
     }
     File(args[3]).writeAsBytesSync(out);
   } else {

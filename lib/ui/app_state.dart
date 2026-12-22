@@ -84,6 +84,9 @@ class AppState extends ChangeNotifier {
   String? busy;
   int quality = 95;
   bool captureRaw = false;
+
+  /// Noise reduction of RAW photos, kept from one photo to the next.
+  NoiseSettings noise = NoiseSettings.auto;
   String? lastFolder; // computer: folder of the last photo opened
 
   /// Original shown while the Space key is held (Windows), and whether the
@@ -168,6 +171,9 @@ class AppState extends ChangeNotifier {
         captureRaw = j['captureRaw'] as bool? ?? captureRaw;
         showGrid = j['showGrid'] as bool? ?? showGrid;
         lastFolder = j['lastFolder'] as String?;
+        if (j['noise'] is Map<String, dynamic>) {
+          noise = NoiseSettings.fromJson(j['noise'] as Map<String, dynamic>);
+        }
       }
     } catch (_) {}
     try {
@@ -283,6 +289,7 @@ class AppState extends ChangeNotifier {
           'captureRaw': captureRaw,
           'showGrid': showGrid,
           'lastFolder': ?lastFolder,
+          'noise': noise.toJson(),
         }),
       );
     } catch (_) {}
@@ -496,8 +503,8 @@ class AppState extends ChangeNotifier {
   }) async {
     final ok = await _run('Ouverture de $name…', () async {
       final bytes = await read();
-      final ph = await decodePhotoJob(bytes, name);
-      final preview = await previewJob(ph.image);
+      final ph = await decodePhotoJob(bytes, name, noise);
+      final preview = await previewJob(ph);
       final display = ph.isRaw
           ? await displayJob(preview, ph.space, null, true)
           : preview;

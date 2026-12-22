@@ -9,9 +9,9 @@ import 'package:calibration_couleur/core/dng.dart';
 import 'package:calibration_couleur/core/linalg.dart';
 import 'package:image/image.dart' as img;
 
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
   final sw = Stopwatch()..start();
-  final r = developDng(File(args[0]).readAsBytesSync());
+  final r = await developDng(File(args[0]).readAsBytesSync());
   print('${r.width}x${r.height} orientation ${r.orientation} '
       'en ${sw.elapsedMilliseconds} ms; ${r.notes.join('; ')}');
   final m = mulMat(ColorSpace.srgb.fromXyz, proPhotoLinear.toXyz);

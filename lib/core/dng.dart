@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'color_space.dart';
+import 'denoise.dart';
 import 'linalg.dart';
 import 'tiff.dart';
 
@@ -13,8 +14,9 @@ class RawImage {
   final int orientation; // EXIF orientation of the stored pixels
   final TiffIfd ifd0; // metadata source
   final List<String> notes; // what was applied, for the user / debugging
+  final NoiseSettings noise; // noise reduction applied
   RawImage(this.width, this.height, this.rgb, this.orientation, this.ifd0,
-      this.notes);
+      this.notes, this.noise);
 }
 
 /// Linear ProPhoto RGB (ROMM primaries, D50), the space RAW files are
@@ -48,8 +50,101 @@ bool isDng(Uint8List bytes) {
   }
 }
 
-/// Develops a Bayer DNG (uncompressed or packed) to linear ProPhoto RGB.
-RawImage developDng(Uint8List bytes) {
+/// Sensor data of a RAW file, ready to develop: black level subtracted and
+/// white at 1, one value per pixel.
+class RawSensor {
+  final Float32List cfa;
+  final int width, height;
+
+  /// Position of this area in the sensor's active area (0 unless cropped),
+  /// always even, and the size of that area.
+  final int left, top, fullWidth, fullHeight;
+
+  /// Colour (0 red, 1 green, 2 blue) of the 2 x 2 pattern, reading order.
+  final List<int> pattern;
+
+  /// Noise of each position of the pattern.
+  final List<NoiseModel> noise;
+
+  /// Area to keep, in this area's pixels: left, top, width, height.
+  final List<int> crop;
+  final Vec3 neutral; // camera RGB of white
+  final Mat3 camToXyz; // white-balanced camera RGB to XYZ D50
+  final double exposure;
+  final Uint8List? gainMaps; // OpcodeList2
+  final int orientation;
+  final TiffIfd ifd0;
+  final List<String> notes;
+
+  RawSensor({
+    required this.cfa,
+    required this.width,
+    required this.height,
+    this.left = 0,
+    this.top = 0,
+    required this.fullWidth,
+    required this.fullHeight,
+    required this.pattern,
+    required this.noise,
+    required this.crop,
+    required this.neutral,
+    required this.camToXyz,
+    required this.exposure,
+    required this.gainMaps,
+    required this.orientation,
+    required this.ifd0,
+    required this.notes,
+  });
+
+  /// Part of the developed area (pixels of the developed image, stored
+  /// orientation), with some margin around for the filters.
+  RawSensor part(int x, int y, int w, int h) {
+    // Starts on the grid of the noise filter's blocks, so that a part comes
+    // out like the same area of the whole picture.
+    const margin = 32, grid = 48;
+    final x0 = math.max(0, crop[0] + x - margin) ~/ grid * grid;
+    final y0 = math.max(0, crop[1] + y - margin) ~/ grid * grid;
+    final x1 = math.min(width, crop[0] + x + w + margin);
+    final y1 = math.min(height, crop[1] + y + h + margin);
+    final cw = x1 - x0, ch = y1 - y0;
+    final c = Float32List(cw * ch);
+    for (var j = 0; j < ch; j++) {
+      c.setRange(j * cw, (j + 1) * cw, cfa, (y0 + j) * width + x0);
+    }
+    return RawSensor(
+      cfa: c,
+      width: cw,
+      height: ch,
+      left: left + x0,
+      top: top + y0,
+      fullWidth: fullWidth,
+      fullHeight: fullHeight,
+      pattern: pattern,
+      noise: noise,
+      crop: [
+        crop[0] + x - x0,
+        crop[1] + y - y0,
+        math.min(w, crop[2] - x),
+        math.min(h, crop[3] - y),
+      ],
+      neutral: neutral,
+      camToXyz: camToXyz,
+      exposure: exposure,
+      gainMaps: gainMaps,
+      orientation: orientation,
+      ifd0: ifd0,
+      notes: notes,
+    );
+  }
+}
+
+/// Develops a RAW file to linear ProPhoto RGB.
+Future<RawImage> developDng(Uint8List bytes,
+        {NoiseSettings noise = NoiseSettings.auto, int workers = 1}) =>
+    developSensor(readDng(bytes), noise: noise, workers: workers);
+
+/// Reads the sensor data of a Bayer DNG.
+RawSensor readDng(Uint8List bytes) {
   final tiff = TiffFile.parse(bytes);
   final ifd0 = tiff.ifds.first;
   if (ifd0[0xC612] == null) {
@@ -117,15 +212,11 @@ RawImage developDng(Uint8List bytes) {
     }
   }
 
-  // ---- OpcodeList2: lens shading gain maps
-  final op2 = raw[0xC741] ?? ifd0[0xC741];
-  if (op2 != null) notes.addAll(_applyOpcodes2(op2.bytes, plane, aw, ah));
-
-  // ---- demosaic (Malvar-He-Cutler)
   // CFA pattern relative to the active area origin.
-  int colorAt(int y, int x) =>
-      pat[((y + area[0]) & 1) * 2 + ((x + area[1]) & 1)];
-  final rgb = _demosaic(plane, aw, ah, colorAt);
+  final pattern = [
+    for (var k = 0; k < 4; k++)
+      pat[(((k >> 1) + area[0]) & 1) * 2 + (((k & 1) + area[1]) & 1)],
+  ];
 
   // ---- default crop
   final cropO = ifd0[0xC61F]?.values ?? raw[0xC61F]?.values ?? const [0.0, 0.0];
@@ -136,147 +227,87 @@ RawImage developDng(Uint8List bytes) {
 
   // ---- colour: camera -> XYZ D50 -> ProPhoto
   final camToXyz = _cameraToXyz(ifd0, notes);
-  final toPp = mulMat(proPhotoLinear.fromXyz, camToXyz.matrix);
-  final neutral = camToXyz.neutral;
-  final exposure = math.pow(2, ifd0[0xC62A]?.values.first ?? 0).toDouble();
-  final out = Uint16List(cw * ch * 3);
-  final m = [for (final r in toPp) ...r];
-  final g0 = exposure / neutral[0], g1 = exposure / neutral[1], g2 = exposure / neutral[2];
+  final op3 = raw[0xC74E] ?? ifd0[0xC74E];
+  if (op3 != null) notes.addAll(_describeOpcodes3(op3.bytes));
 
-  // ---- chroma noise reduction (the camera's own JPEGs always get one)
-  final nr = chromaDenoise(rgb, aw, cx, cy, cw, ch, [g0, g1, g2]);
-  if (nr.radius > 0) {
-    notes.add('Réduction du bruit de chrominance (bruit ${nr.sigma.toStringAsFixed(4)}, rayon ${nr.radius} px)');
+  // ---- noise: measured on the picture. The file's own figure
+  // (NoiseProfile) is only an upper bound: phones overstate it (six times
+  // too much variance on the HONOR this app was made with), which would
+  // smooth details away.
+  final np = (raw[0xC761] ?? ifd0[0xC761])?.values;
+  final measured = estimateNoise(plane, aw, ah);
+  final models = [
+    for (var k = 0; k < 4; k++)
+      () {
+        if (np == null || np.length < 2) return measured[k];
+        final i = np.length >= 6 ? 2 * pattern[k] : 0;
+        return NoiseModel(
+          math.max(math.min(measured[k].shot, np[i]), 1e-7),
+          math.max(math.min(measured[k].read, np[i + 1]), 1e-9),
+        );
+      }(),
+  ];
+
+  return RawSensor(
+    cfa: plane,
+    width: aw,
+    height: ah,
+    fullWidth: aw,
+    fullHeight: ah,
+    pattern: pattern,
+    noise: models,
+    crop: [cx, cy, cw, ch],
+    neutral: camToXyz.neutral,
+    camToXyz: camToXyz.matrix,
+    exposure: math.pow(2, ifd0[0xC62A]?.values.first ?? 0).toDouble(),
+    gainMaps: (raw[0xC741] ?? ifd0[0xC741])?.bytes,
+    orientation: ifd0[0x112]?.first ?? 1,
+    ifd0: ifd0,
+    notes: notes,
+  );
+}
+
+/// Noise reduction, lens shading, demosaicing, white balance and colours.
+Future<RawImage> developSensor(RawSensor s,
+    {NoiseSettings noise = NoiseSettings.auto, int workers = 1}) async {
+  final notes = [...s.notes];
+  final w = s.width, h = s.height;
+  final green = [for (var k = 0; k < 4; k++) if (s.pattern[k] == 1) k];
+  final order = [s.pattern.indexOf(0), ...green, s.pattern.indexOf(2)];
+  var plane = s.cfa;
+  if (green.length == 2) {
+    plane = await denoiseCfa(s.cfa, w, h, s.noise, order, noise,
+        workers: workers);
   }
+  // The sensor data stays as read, to be developed again otherwise.
+  if (identical(plane, s.cfa)) plane = Float32List.fromList(plane);
+  final g = s.gainMaps;
+  if (g != null) notes.addAll(_applyOpcodes2(g, plane, s));
+
+  final toPp = mulMat(proPhotoLinear.fromXyz, s.camToXyz);
+  final m = [for (final r in toPp) ...r];
+  final n = s.neutral;
+  final g0 = s.exposure / n[0], g1 = s.exposure / n[1], g2 = s.exposure / n[2];
+  final [cx, cy, cw, ch] = s.crop;
+  final out = Uint16List(cw * ch * 3);
+  final line = Float32List(w * 3);
   var o = 0;
   for (var y = cy; y < cy + ch; y++) {
-    var p = (y * aw + cx) * 3;
+    _demosaicRow(plane, w, h, s.pattern, y, line);
+    var p = cx * 3;
     for (var x = 0; x < cw; x++) {
       // White balance, then clip: a channel at sensor saturation must not
       // turn highlights magenta.
-      final r = math.min(1.0, math.max(0.0, rgb[p] * g0));
-      final g = math.min(1.0, math.max(0.0, rgb[p + 1] * g1));
-      final b = math.min(1.0, math.max(0.0, rgb[p + 2] * g2));
+      final r = math.min(1.0, math.max(0.0, line[p] * g0));
+      final g = math.min(1.0, math.max(0.0, line[p + 1] * g1));
+      final b = math.min(1.0, math.max(0.0, line[p + 2] * g2));
       p += 3;
       out[o++] = _u16(m[0] * r + m[1] * g + m[2] * b);
       out[o++] = _u16(m[3] * r + m[4] * g + m[5] * b);
       out[o++] = _u16(m[6] * r + m[7] * g + m[8] * b);
     }
   }
-  final op3 = raw[0xC74E] ?? ifd0[0xC74E];
-  if (op3 != null) notes.addAll(_describeOpcodes3(op3.bytes));
-
-  return RawImage(cw, ch, out, ifd0[0x112]?.first ?? 1, ifd0, notes);
-}
-
-/// Chroma noise reduction on demosaiced camera RGB, in place.
-///
-/// Works on white-balanced values in a square-root domain, where shot noise
-/// is about even from shadows to highlights. The image is split into a
-/// luminance and two colour differences; only the colour differences are
-/// smoothed (three box passes, close to a Gaussian), with a radius chosen
-/// from the measured chroma noise. Luminance, and so detail, is untouched.
-/// Averages over large areas, such as chart patches, do not change.
-({double sigma, int radius}) chromaDenoise(Float32List rgb, int stride,
-    int x0, int y0, int w, int h, Vec3 gains, {int? radius}) {
-  final n = w * h;
-  final c1 = Float32List(n), c2 = Float32List(n);
-  for (var y = 0; y < h; y++) {
-    var p = ((y + y0) * stride + x0) * 3;
-    var q = y * w;
-    for (var x = 0; x < w; x++, p += 3, q++) {
-      final r = _sq(rgb[p] * gains[0]);
-      final g = _sq(rgb[p + 1] * gains[1]);
-      final b = _sq(rgb[p + 2] * gains[2]);
-      c1[q] = r - g;
-      c2[q] = b - g;
-    }
-  }
-  // Noise: median absolute difference between pixels 2 apart (demosaicing
-  // correlates neighbours), on a sparse grid.
-  final diffs = <double>[];
-  final step = math.max(1, math.sqrt(n / 200000).floor());
-  for (var y = 0; y < h; y += step) {
-    for (var x = 0; x + 2 < w; x += step) {
-      final q = y * w + x;
-      diffs.add((c1[q] - c1[q + 2]).abs());
-      diffs.add((c2[q] - c2[q + 2]).abs());
-    }
-  }
-  diffs.sort();
-  final sigma = diffs.isEmpty ? 0.0 : diffs[diffs.length ~/ 2] * 1.4826 / math.sqrt2;
-  // Radius grows with the noise and with the image size.
-  final scale = math.max(w, h) / 4000;
-  final r = radius ?? (sigma < 0.002 ? 0 : (sigma * 500 * scale).round().clamp(1, (12 * scale).ceil()));
-  if (r == 0) return (sigma: sigma, radius: 0);
-  for (final c in [c1, c2]) {
-    for (var pass = 0; pass < 3; pass++) {
-      _boxLines(c, h, w, w, 1, r); // rows
-      _boxColumns(c, w, h, r);
-    }
-  }
-  for (var y = 0; y < h; y++) {
-    var p = ((y + y0) * stride + x0) * 3;
-    var q = y * w;
-    for (var x = 0; x < w; x++, p += 3, q++) {
-      final r0 = _sq(rgb[p] * gains[0]);
-      final g0 = _sq(rgb[p + 1] * gains[1]);
-      final b0 = _sq(rgb[p + 2] * gains[2]);
-      // Keep the luminance (r + 2g + b) / 4, take the smoothed differences.
-      final l = (r0 + 2 * g0 + b0) / 4;
-      final g = l - (c1[q] + c2[q]) / 4;
-      final rr = math.max(0.0, g + c1[q]), gg = math.max(0.0, g), bb = math.max(0.0, g + c2[q]);
-      rgb[p] = rr * rr / gains[0];
-      rgb[p + 1] = gg * gg / gains[1];
-      rgb[p + 2] = bb * bb / gains[2];
-    }
-  }
-  return (sigma: sigma, radius: r);
-}
-
-double _sq(double v) => v <= 0 ? 0.0 : (v >= 1 ? 1.0 : math.sqrt(v));
-
-/// Box mean of radius [r] along [count] lines of [len] samples, in place.
-/// Line k starts at k * [lineStep]; samples are [step] apart.
-void _boxLines(Float32List a, int count, int len, int lineStep, int step, int r) {
-  final buf = Float32List(len);
-  final inv = 1 / (2 * r + 1);
-  for (var k = 0; k < count; k++) {
-    final base = k * lineStep;
-    for (var i = 0; i < len; i++) {
-      buf[i] = a[base + i * step];
-    }
-    var sum = 0.0;
-    for (var i = -r; i <= r; i++) {
-      sum += buf[i.clamp(0, len - 1)];
-    }
-    for (var i = 0; i < len; i++) {
-      a[base + i * step] = sum * inv;
-      sum += buf[math.min(len - 1, i + r + 1)] - buf[math.max(0, i - r)];
-    }
-  }
-}
-
-/// Box mean of radius [r] down the columns of a [w] x [h] plane, in place,
-/// row by row so memory is read in order.
-void _boxColumns(Float32List a, int w, int h, int r) {
-  final src = Float32List.fromList(a);
-  final sum = Float64List(w);
-  final inv = 1 / (2 * r + 1);
-  for (var i = -r; i <= r; i++) {
-    final o = i.clamp(0, h - 1) * w;
-    for (var x = 0; x < w; x++) {
-      sum[x] += src[o + x];
-    }
-  }
-  for (var y = 0; y < h; y++) {
-    final o = y * w;
-    final add = math.min(h - 1, y + r + 1) * w, sub = math.max(0, y - r) * w;
-    for (var x = 0; x < w; x++) {
-      a[o + x] = sum[x] * inv;
-      sum[x] += src[add + x] - src[sub + x];
-    }
-  }
+  return RawImage(cw, ch, out, s.orientation, s.ifd0, notes, noise);
 }
 
 int _u16(double v) => v <= 0 ? 0 : (v >= 1 ? 65535 : (v * 65535 + 0.5).toInt());
@@ -340,7 +371,8 @@ Uint16List _readUncompressed(TiffFile tiff, TiffIfd ifd, int w, int h, int bps) 
 }
 
 /// Applies the GainMap opcodes (lens shading) of OpcodeList2.
-List<String> _applyOpcodes2(Uint8List list, Float32List plane, int w, int h) {
+List<String> _applyOpcodes2(Uint8List list, Float32List plane, RawSensor s) {
+  final w = s.fullWidth, h = s.fullHeight;
   final notes = <String>[];
   final bd = ByteData.sublistView(list);
   final n = bd.getUint32(0);
@@ -366,23 +398,31 @@ List<String> _applyOpcodes2(Uint8List list, Float32List plane, int w, int h) {
     for (var i = 0; i < mpv * mph; i++) {
       gains[i] = body.getFloat32(76 + 4 * i * planes);
     }
-    double gainAt(int y, int x) {
-      var v = ((y / h) - ov) / spv;
-      var u = ((x / w) - oh) / sph;
-      v = v.clamp(0.0, (mpv - 1).toDouble());
-      u = u.clamp(0.0, (mph - 1).toDouble());
-      final i0 = math.min(v.floor(), mpv - 2 < 0 ? 0 : mpv - 2);
-      final j0 = math.min(u.floor(), mph - 2 < 0 ? 0 : mph - 2);
-      final i1 = math.min(i0 + 1, mpv - 1), j1 = math.min(j0 + 1, mph - 1);
-      final fv = v - i0, fu = u - j0;
-      final a = gains[i0 * mph + j0], b = gains[i0 * mph + j1];
-      final c = gains[i1 * mph + j0], d = gains[i1 * mph + j1];
-      return (a * (1 - fu) + b * fu) * (1 - fv) + (c * (1 - fu) + d * fu) * fv;
+    // Position of each column between two columns of the map.
+    final cols = Int32List(s.width), share = Float32List(s.width);
+    for (var x = 0; x < s.width; x++) {
+      final u = (((x + s.left) / w - oh) / sph).clamp(0.0, mph - 1.0);
+      cols[x] = math.max(0, math.min(u.floor(), mph - 2));
+      share[x] = u - cols[x];
     }
-
-    for (var y = top; y < math.min(bottom, h); y += rowPitch) {
-      for (var x = left; x < math.min(right, w); x += colPitch) {
-        plane[y * w + x] *= gainAt(y, x);
+    final row = Float32List(mph + 1);
+    for (var y = top; y < math.min(bottom, s.top + s.height); y += rowPitch) {
+      if (y < s.top) continue;
+      final v = ((y / h - ov) / spv).clamp(0.0, mpv - 1.0);
+      final i0 = math.max(0, math.min(v.floor(), mpv - 2));
+      final i1 = math.min(i0 + 1, mpv - 1), f = v - i0;
+      for (var j = 0; j < mph; j++) {
+        row[j] = gains[i0 * mph + j] * (1 - f) + gains[i1 * mph + j] * f;
+      }
+      row[mph] = row[mph - 1];
+      final base = (y - s.top) * s.width - s.left;
+      var x = left;
+      while (x < s.left) {
+        x += colPitch;
+      }
+      for (; x < math.min(right, s.left + s.width); x += colPitch) {
+        final k = x - s.left, j = cols[k];
+        plane[base + x] *= row[j] + (row[j + 1] - row[j]) * share[k];
       }
     }
     if (!notes.contains('Correction du vignetage (GainMap) appliquée')) {
@@ -420,67 +460,67 @@ List<String> _describeOpcodes3(Uint8List list) {
   return notes;
 }
 
-/// Malvar-He-Cutler demosaicing. Returns interleaved RGB.
-Float32List _demosaic(
-    Float32List c, int w, int h, int Function(int y, int x) colorAt) {
-  final out = Float32List(w * h * 3);
+/// Malvar-He-Cutler demosaicing of one row, as interleaved RGB.
+void _demosaicRow(
+    Float32List c, int w, int h, List<int> pattern, int y, Float32List out) {
   // Reflect by 2 so the CFA colour is preserved past the edges.
   int rx(int x) => x < 0 ? -x : (x >= w ? 2 * w - 2 - x : x);
   int ry(int y) => y < 0 ? -y : (y >= h ? 2 * h - 2 - y : y);
   double at(int y, int x) => c[ry(y) * w + rx(x)];
-  final pc = [
-    [colorAt(0, 0), colorAt(0, 1)],
-    [colorAt(1, 0), colorAt(1, 1)]
-  ];
+  final pc = [pattern.sublist(0, 2), pattern.sublist(2, 4)];
+  final inner = y >= 2 && y < h - 2;
+  final from = inner ? 2 : w, to = inner ? w - 2 : w;
 
-  for (var y = 0; y < h; y++) {
-    final inner = y >= 2 && y < h - 2;
-    for (var x = 0; x < w; x++) {
-      final col = pc[y & 1][x & 1];
-      final o = (y * w + x) * 3;
-      double v(int dy, int dx) => (inner && x >= 2 && x < w - 2)
-          ? c[(y + dy) * w + x + dx]
-          : at(y + dy, x + dx);
-      final cc = v(0, 0);
+  // Inside the picture: direct reads, two pixels of the pattern at a time.
+  for (var k = 0; k < 2 && inner; k++) {
+    final col = pc[y & 1][k];
+    final side = pc[y & 1][1 - k]; // colour on the same row
+    for (var x = 2 + k; x < to; x += 2) {
+      final i = y * w + x, o = x * 3;
+      final cc = c[i];
+      final n = c[i - w], s = c[i + w], e = c[i + 1], q = c[i - 1];
+      final diag = c[i - w - 1] + c[i - w + 1] + c[i + w - 1] + c[i + w + 1];
+      final v2 = c[i - 2 * w] + c[i + 2 * w], h2 = c[i - 2] + c[i + 2];
       if (col == 1) {
-        // Green pixel: which colour is on its row?
-        final rowColor = pc[y & 1][(x + 1) & 1];
-        final horiz = (5 * cc +
-                4 * (v(0, -1) + v(0, 1)) -
-                (v(0, -2) + v(0, 2)) -
-                (v(-1, -1) + v(-1, 1) + v(1, -1) + v(1, 1)) +
-                0.5 * (v(-2, 0) + v(2, 0))) /
-            8;
-        final vert = (5 * cc +
-                4 * (v(-1, 0) + v(1, 0)) -
-                (v(-2, 0) + v(2, 0)) -
-                (v(-1, -1) + v(-1, 1) + v(1, -1) + v(1, 1)) +
-                0.5 * (v(0, -2) + v(0, 2))) /
-            8;
+        final hz = (5 * cc + 4 * (q + e) - h2 - diag + 0.5 * v2) * 0.125;
+        final vt = (5 * cc + 4 * (n + s) - v2 - diag + 0.5 * h2) * 0.125;
         out[o + 1] = cc;
-        if (rowColor == 0) {
-          out[o] = horiz;
-          out[o + 2] = vert;
-        } else {
-          out[o + 2] = horiz;
-          out[o] = vert;
-        }
+        out[o + side] = hz;
+        out[o + 2 - side] = vt;
       } else {
-        final g = (4 * cc +
-                2 * (v(-1, 0) + v(1, 0) + v(0, -1) + v(0, 1)) -
-                (v(-2, 0) + v(2, 0) + v(0, -2) + v(0, 2))) /
-            8;
-        final other = (6 * cc +
-                2 * (v(-1, -1) + v(-1, 1) + v(1, -1) + v(1, 1)) -
-                1.5 * (v(-2, 0) + v(2, 0) + v(0, -2) + v(0, 2))) /
-            8;
-        out[o + 1] = g;
+        out[o + 1] = (4 * cc + 2 * (n + s + q + e) - v2 - h2) * 0.125;
         out[o + col] = cc;
-        out[o + 2 - col] = other;
+        out[o + 2 - col] = (6 * cc + 2 * diag - 1.5 * (v2 + h2)) * 0.125;
       }
     }
   }
-  return out;
+
+  // Edges: neighbours outside are mirrored.
+  for (var x = 0; x < w; x++) {
+    if (x == from && to > from) x = to;
+    final col = pc[y & 1][x & 1];
+    final o = x * 3;
+    double v(int dy, int dx) => at(y + dy, x + dx);
+    final cc = v(0, 0);
+    final diag = v(-1, -1) + v(-1, 1) + v(1, -1) + v(1, 1);
+    final v2 = v(-2, 0) + v(2, 0), h2 = v(0, -2) + v(0, 2);
+    if (col == 1) {
+      final side = pc[y & 1][(x + 1) & 1];
+      out[o + 1] = cc;
+      out[o + side] =
+          (5 * cc + 4 * (v(0, -1) + v(0, 1)) - h2 - diag + 0.5 * v2) / 8;
+      out[o + 2 - side] =
+          (5 * cc + 4 * (v(-1, 0) + v(1, 0)) - v2 - diag + 0.5 * h2) / 8;
+    } else {
+      out[o + 1] = (4 * cc +
+              2 * (v(-1, 0) + v(1, 0) + v(0, -1) + v(0, 1)) -
+              v2 -
+              h2) /
+          8;
+      out[o + col] = cc;
+      out[o + 2 - col] = (6 * cc + 2 * diag - 1.5 * (v2 + h2)) / 8;
+    }
+  }
 }
 
 class _CamToXyz {
