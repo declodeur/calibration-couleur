@@ -36,14 +36,14 @@ Future<void> main(List<String> args) async {
         jsonDecode(File(args[1]).readAsStringSync()) as Map<String, dynamic>);
     final bytes = File(args[2]).readAsBytesSync();
     final Uint8List out;
-    if (isDng(bytes)) {
+    if (isRawFile(bytes)) {
       final photo = await Photo.decode(bytes);
       out = correctRaw(photo.raw!, profile,
           args[3].toLowerCase().endsWith('.tif') || args[3].toLowerCase().endsWith('.tiff')
               ? RawOutput.tiff16AdobeRgb
               : RawOutput.jpegSrgb);
     } else {
-      out = await correctJpeg(bytes, profile);
+      out = await correctInPlace(bytes, profile);
     }
     File(args[3]).writeAsBytesSync(out);
   } else {

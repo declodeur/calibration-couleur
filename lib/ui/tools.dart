@@ -101,13 +101,14 @@ class StatusLine extends StatelessWidget {
       );
     }
     if (state.source == CorrectionSource.profile) {
-      final wrong = state.kindMismatch(p);
+      final why = state.mismatch(p);
+      final wrong = why != null;
       return _row(
         context,
         wrong ? Icons.warning_amber : Icons.palette_outlined,
         wrong ? const Color(0xFFFFC46B) : null,
         wrong
-            ? 'Profil mesuré sur un ${p.sourceKind == 'raw' ? 'RAW' : 'JPEG'}'
+            ? why
             : state.chartState == ChartState.missing
             ? 'Mire non trouvée'
             : profileTitle(p),
@@ -455,6 +456,13 @@ Future<void> showChartSheet(BuildContext context, AppState state) =>
                       leading: const Icon(Icons.save_outlined),
                       title: const Text('Exporter le profil…'),
                       onTap: () => close(state.exportProfile),
+                    ),
+                  if (state.usedProfile != null)
+                    ListTile(
+                      leading: const Icon(Icons.view_in_ar_outlined),
+                      title: const Text('Exporter en .cube…'),
+                      subtitle: const Text('Pour un logiciel photo ou vidéo'),
+                      onTap: () => close(state.exportCube),
                     ),
                   const SizedBox(height: 8),
                 ],

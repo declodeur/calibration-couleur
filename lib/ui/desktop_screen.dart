@@ -199,7 +199,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
           if (ph != null)
             Expanded(
               child: Text(
-                '${ph.name ?? 'Photo'} · ${ph.isRaw ? 'RAW' : 'JPEG'} · '
+                '${ph.name ?? 'Photo'} · ${ph.kind} · '
                 '${ph.image.width} × ${ph.image.height}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -374,7 +374,7 @@ class _DesktopScreenState extends State<DesktopScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Ouvre une photo JPEG ou RAW (Ctrl+O), ou glisse-la ici.',
+                'Ouvre une photo JPEG, TIFF ou RAW (Ctrl+O), ou glisse-la ici.',
                 style: theme.textTheme.titleMedium,
               ),
               const SizedBox(height: 4),
@@ -580,10 +580,31 @@ class _DesktopScreenState extends State<DesktopScreen> {
                           ? () => renameProfile(context, s, s.storedOf(used)!)
                           : null,
                     ),
-                    ToolButton(
-                      icon: Icons.save_outlined,
-                      label: 'Exporter',
-                      onPressed: idle && used != null ? s.exportProfile : null,
+                    Expanded(
+                      child: MenuAnchor(
+                        menuChildren: [
+                          MenuItemButton(
+                            onPressed: s.exportProfile,
+                            child: const Text('Profil de cette application…'),
+                          ),
+                          MenuItemButton(
+                            onPressed: s.exportCube,
+                            child: const Text('Table .cube (photo, vidéo)…'),
+                          ),
+                        ],
+                        builder: (_, menu, _) => Row(
+                          children: [
+                            ToolButton(
+                              icon: Icons.save_outlined,
+                              label: 'Exporter',
+                              onPressed: idle && used != null
+                                  ? () =>
+                                        menu.isOpen ? menu.close() : menu.open()
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -660,7 +681,9 @@ class _DesktopScreenState extends State<DesktopScreen> {
                 ),
                 const SizedBox(height: 10),
               ],
-              if (ph == null || !ph.isRaw || _format == RawOutput.jpegSrgb)
+              if (ph == null ||
+                  ph.kind == 'JPEG' ||
+                  _format == RawOutput.jpegSrgb && ph.isRaw)
                 Row(
                   children: [
                     const Expanded(child: Text('Qualité JPEG')),

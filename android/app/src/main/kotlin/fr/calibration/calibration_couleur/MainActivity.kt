@@ -62,7 +62,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** JPEG and DNG photos, most recent first (at most 600). */
+    /** JPEG, TIFF and RAW photos, most recent first (at most 600). */
     private fun listMedia(): List<Map<String, Any?>> {
         val collection = if (Build.VERSION.SDK_INT >= 29)
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -74,8 +74,9 @@ class MainActivity : FlutterActivity() {
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_MODIFIED,
         )
-        val selection = "${MediaStore.Images.Media.MIME_TYPE} IN ('image/jpeg', 'image/x-adobe-dng') " +
-            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.dng'"
+        val selection = "${MediaStore.Images.Media.MIME_TYPE} IN ('image/jpeg', 'image/tiff', 'image/x-adobe-dng', 'image/x-canon-cr2') " +
+            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.dng' " +
+            "OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE '%.cr2'"
         val out = mutableListOf<Map<String, Any?>>()
         contentResolver.query(
             collection, projection, selection, null,

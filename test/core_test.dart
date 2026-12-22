@@ -3,11 +3,28 @@ import 'dart:typed_data';
 
 import 'package:calibration_couleur/core/denoise.dart';
 import 'package:calibration_couleur/core/linalg.dart';
+import 'package:calibration_couleur/core/lossless_jpeg.dart';
 import 'package:calibration_couleur/core/engine.dart';
 import 'package:calibration_couleur/core/icc_writer.dart';
 import 'package:calibration_couleur/core/tiff.dart';
+import 'package:calibration_couleur/core/tiff_image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+
+import 'raw_files.dart';
+
+ColorProfile _neutralProfile() => ColorProfile(
+      spaceName: 'sRGB',
+      spaceToXyz: ColorSpace.srgb.toXyz,
+      toneCurves: List.generate(3, (_) => MonotoneCurve([0, 1], [0, 1])),
+      matrix: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1]
+      ],
+      local: null,
+      report: const [],
+    );
 
 void main() {
   test('Lab de référence calculé depuis RGB98 = Lab imprimé (patchs justes)', () {
@@ -63,18 +80,7 @@ void main() {
   });
 
   test('Profil neutre : la LUT ne change pas les couleurs', () {
-    final profile = ColorProfile(
-      spaceName: 'sRGB',
-      spaceToXyz: ColorSpace.srgb.toXyz,
-      toneCurves: List.generate(3, (_) => MonotoneCurve([0, 1], [0, 1])),
-      matrix: [
-        [1, 0, 0],
-        [0, 1, 0],
-        [0, 0, 1]
-      ],
-      local: null,
-      report: const [],
-    );
+    final profile = _neutralProfile();
     final px = Uint8List.fromList(List.generate(3 * 4096, (i) => (i * 37) % 256));
     final orig = Uint8List.fromList(px);
     Lut3d.build(profile, ColorSpace.srgb, ColorSpace.srgb).applyRgb8(px);
@@ -336,6 +342,102 @@ void main() {
     final p = snapToPatch(PixelSource.image(im), const math.Point(118.0, 132.0), 70);
     expect(p.x, closeTo(130, 2.5));
     expect(p.y, closeTo(120, 2.5));
+  });
+
+  group('Fichiers', () {
+    test('CR2 (EOS 50D) : bandes, noir, motif et balance des blancs', () {
+      // A flat orange picture, red pixels on odd rows.
+      const w = 400, h = 260, left = 40, top = 21;
+      final cfa = Uint16List(w * h);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final red = y.isOdd && x.isEven, blue = y.isEven && x.isOdd;
+          final light = x >= left && y >= top;
+          cfa[y * w + x] = 1024 + (!light ? 0 : red ? 6000 : blue ? 1500 : 4000);
+        }
+      }
+      final s = readRaw(buildCr2(cfa, w, h,
+          borders: [left, top, w - 5, h - 3],
+          whiteBalance: [2048, 1024, 1024, 1536]));
+      expect(s.pattern, [1, 2, 0, 1]);
+      expect(s.width, w - 4 - left);
+      expect(s.cfa[s.width], closeTo(6000 / (15763 - 1024), 1e-4));
+      expect(s.cfa[1], closeTo(1500 / (15763 - 1024), 1e-4));
+      expect(s.neutral[0] / s.neutral[1], closeTo(0.5, 1e-6));
+      expect(s.neutral[2] / s.neutral[1], closeTo(1024 / 1536, 1e-6));
+    });
+
+    test('JPEG sans perte : prédicteurs et bruit fort', () {
+      final rnd = math.Random(3);
+      final s = Uint16List.fromList(
+          [for (var i = 0; i < 64 * 50; i++) 6000 + rnd.nextInt(5000)]);
+      for (final p in [1, 4, 6, 7]) {
+        final j = LosslessJpeg.decode(
+            encodeLosslessJpeg(s, 32, 50, predictor: p));
+        expect(j.samples, s, reason: 'prédicteur $p');
+      }
+      expect(
+          () => LosslessJpeg.decode(Uint8List.sublistView(
+              encodeLosslessJpeg(s, 32, 50), 0, 40)),
+          throwsFormatException);
+    });
+
+    for (final deep in [false, true]) {
+      test('TIFF ${deep ? 16 : 8} bits : relu, corrigé, orientation gardée',
+          () async {
+        final max = deep ? 65535 : 255;
+        final im = img.Image(
+            width: 90,
+            height: 70,
+            format: deep ? img.Format.uint16 : img.Format.uint8);
+        for (final p in im) {
+          p
+            ..r = p.x * max ~/ 90
+            ..g = p.y * max ~/ 70
+            ..b = max ~/ 3;
+        }
+        final px = deep ? im.buffer.asUint16List() : im.buffer.asUint8List();
+        final bytes = Uint8List.sublistView(px as TypedData);
+        final file = writeTiff(OutIfd([
+          OutEntry.long(0x100, [90]),
+          OutEntry.long(0x101, [70]),
+          OutEntry.short(0x102, List.filled(3, deep ? 16 : 8)),
+          OutEntry.short(0x103, [1]),
+          OutEntry.short(0x106, [2]),
+          OutEntry.offsetsOf(0x111, [bytes]),
+          OutEntry.short(0x112, [6]),
+          OutEntry.short(0x115, [3]),
+          OutEntry.long(0x116, [70]),
+          OutEntry.long(0x117, [bytes.length]),
+          OutEntry.ascii(0x110, 'Appareil'),
+        ]));
+        final photo = await Photo.decode(file);
+        expect(photo.kind, 'TIFF');
+        expect((photo.image.width, photo.image.height), (70, 90));
+        // Stored bottom left, shown top left.
+        expect(photo.image.getPixel(0, 0).g, closeTo(69 * 255 / 70, 1.5));
+
+        final out = await correctInPlace(file, _neutralProfile());
+        final again = readTiff(out);
+        expect(again.is16, deep);
+        expect(again.orientation, 6);
+        expect(again.ifd0[0x110]!.string, 'Appareil');
+        final q = again.image.getPixel(45, 35);
+        expect(q.r, closeTo(45 * max ~/ 90, max * 0.012));
+        expect(q.g, closeTo(35 * max ~/ 70, max * 0.012));
+      });
+    }
+
+    test('Table .cube : format et valeurs', () {
+      final lines = profileToCube(_neutralProfile(), 'Salon').trim().split('\n');
+      expect(lines[0], 'TITLE "Salon"');
+      expect(lines[1], 'LUT_3D_SIZE 33');
+      expect(lines.length, 4 + 33 * 33 * 33);
+      final mid = lines[4 + 16 + 16 * 33 + 16 * 33 * 33].split(' ');
+      for (final v in mid) {
+        expect(double.parse(v), closeTo(0.5, 0.012));
+      }
+    });
   });
 
   test('Points alignés : pas de plantage de la recherche', () {

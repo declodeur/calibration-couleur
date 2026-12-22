@@ -1,5 +1,5 @@
 // ignore_for_file: avoid_print
-// Develops a DNG and writes an sRGB preview, for checking the decoder.
+// Develops a RAW file and writes an sRGB preview, for checking the decoder.
 //   dart run tool/dng_preview.dart in.dng out.jpg
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,7 +11,7 @@ import 'package:image/image.dart' as img;
 
 Future<void> main(List<String> args) async {
   final sw = Stopwatch()..start();
-  final r = await developDng(File(args[0]).readAsBytesSync());
+  final r = await developSensor(readRaw(File(args[0]).readAsBytesSync()));
   print('${r.width}x${r.height} orientation ${r.orientation} '
       'en ${sw.elapsedMilliseconds} ms; ${r.notes.join('; ')}');
   final m = mulMat(ColorSpace.srgb.fromXyz, proPhotoLinear.toXyz);

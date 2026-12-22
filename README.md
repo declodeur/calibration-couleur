@@ -1,13 +1,14 @@
 # Calibration couleur
 
-Application Windows et Android qui calibre les couleurs d'une photo (JPEG ou RAW DNG) avec
+Application Windows et Android qui calibre les couleurs d'une photo (JPEG, TIFF ou RAW) avec
 la mire **Scuadra ColorMix Medium** (28 patchs), puis applique la même
 correction à d'autres photos.
 
 ## Utilisation
 
-1. **Photographier** (Android) ou **Ouvrir une photo** : JPEG, ou RAW au
-   format DNG (Bayer, non compressé ou compacté, testé avec un Honor BVL-N49).
+1. **Photographier** (Android) ou **Ouvrir une photo** : JPEG, TIFF
+   (RVB 8 ou 16 bits), RAW au format DNG (Bayer, non compressé ou compressé
+   sans perte, testé avec un Honor BVL-N49) ou CR2 (Canon EOS 50D).
    L'appareil photo intégré prend au choix un JPEG ou un RAW DNG (Camera2 +
    DngCreator) ; l'original est aussi copié dans `DCIM/Calibration couleur`.
    Une ou plusieurs photos partagées depuis une autre application (Galerie…)
@@ -18,7 +19,8 @@ correction à d'autres photos.
    dessous indique la fiabilité de la mesure et l'écart de couleur attendu.
 3. **Enregistrer** : même définition, mêmes métadonnées (EXIF, XMP, IPTC,
    orientation) et même profil ICC que l'original. Seules les couleurs
-   changent. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
+   changent. Un TIFF garde
+   sa profondeur. Pour un RAW, au choix : TIFF 16 bits Adobe RGB ou JPEG sRGB, avec
    les métadonnées EXIF / GPS du DNG. **Partager** (Android) enregistre puis
    propose les applications installées. Une photo corrigée avec sa mire fait
    de cette mire le nouveau profil actif.
@@ -36,7 +38,8 @@ les pixels de la photo elle-même remplacent l'aperçu.
 - **Bruit** (RAW) : comparaison avant / après à 100 %, réglage automatique ou
   manuel de la couleur, du grain et des détails.
 - **Mire** : carrés mesurés, rapport patch par patch (ΔE2000), nom et export
-  du profil (`.json` réutilisable), et placement de la mire si elle n'est pas
+  du profil (`.json` réutilisable, ou table `.cube` sRGB pour un logiciel
+  photo ou vidéo si la mire vient d'un JPEG ou d'un TIFF), et placement de la mire si elle n'est pas
   trouvée ou mal placée :
   - *Ajuster les 4 coins* : quatre poignées à glisser sur les patchs 1 (bleu),
     7 (jaune), 22 (blanc) et 28 (noir), avec une loupe ; chacune se cale sur
@@ -87,7 +90,7 @@ peut aussi ouvrir une photo avec « Ouvrir avec ».
   croisée (patch retiré du calcul) : une estimation prudente de la précision sur
   les couleurs situées entre les patchs.
 
-## RAW (DNG)
+## RAW
 
 Le DNG est développé dans l'application : niveaux de noir et de blanc, réduction
 du bruit sur les données du capteur (bruit mesuré sur la photo, transformation

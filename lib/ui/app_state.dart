@@ -128,12 +128,11 @@ class AppState extends ChangeNotifier {
   ColorProfile? get usedProfile =>
       source == CorrectionSource.chart ? chartProfile : activeProfile;
 
-  /// A profile measured on a JPEG does not suit a RAW file, and the reverse.
-  bool kindMismatch(ColorProfile? p) {
-    final ph = photo;
-    if (ph == null || p == null) return false;
-    return p.sourceKind != (ph.isRaw ? 'raw' : 'jpeg');
-  }
+  /// Why [p] does not suit the open photo, null if it does.
+  String? mismatch(ColorProfile? p) => p == null ? null : photo?.mismatch(p);
+
+  /// Shown converted to sRGB.
+  static bool _wide(Photo ph) => ph.isRaw || ph.fromTiff;
 
   void _say(String text) => _messages.add(text);
   void say(String text) => _say(text);
@@ -452,7 +451,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     detail = null;
-    final corrected = await displayJob(src, ph.space, p, ph.isRaw);
+    final corrected = await displayJob(src, ph.space, p, _wide(ph));
     final shown = await _toUiImage(corrected);
     if (identical(ph, photo) && identical(p, usedProfile)) {
       _set(() => shownCorrected = shown);
@@ -495,10 +494,10 @@ class AppState extends ChangeNotifier {
       if (w < 2 || h < 2 || w * h > 9000000) return;
       final p = usedProfile;
       final part = ph.region(x, y, w, h);
-      final before = await displayJob(part, ph.space, null, ph.isRaw);
+      final before = await displayJob(part, ph.space, null, _wide(ph));
       final after = p == null
           ? null
-          : await displayJob(part, ph.space, p, ph.isRaw);
+          : await displayJob(part, ph.space, p, _wide(ph));
       final a = await _toUiImage(before);
       final b = after == null ? null : await _toUiImage(after);
       if (run != _detailRun || !identical(ph, photo)) return;
@@ -514,12 +513,12 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ opening
 
-  /// Lets the user pick a JPEG or DNG. Returns true once it is open.
+  /// Lets the user pick a photo. Returns true once it is open.
   Future<bool> pickPhoto() async {
     // Android does not know every RAW MIME type: list all files there and
     // check the extension here.
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'Ouvrir une photo JPEG ou RAW (DNG)',
+      dialogTitle: 'Ouvrir une photo (JPEG, TIFF ou RAW)',
       initialDirectory: Platform.isAndroid ? null : lastFolder,
       type: Platform.isAndroid ? FileType.any : FileType.custom,
       allowedExtensions: Platform.isAndroid ? null : photoTypes,
@@ -528,7 +527,7 @@ class AppState extends ChangeNotifier {
     final file = files.first;
     final ext = file.name.toLowerCase().split('.').last;
     if (!photoTypes.contains(ext)) {
-      _say('Formats acceptés : JPEG et DNG.');
+      _say('Formats acceptés : JPEG, TIFF et RAW (DNG, CR2).');
       return false;
     }
     final path = file.path;
@@ -546,7 +545,7 @@ class AppState extends ChangeNotifier {
     return _open(name ?? given, () => _read(path), path: path);
   }
 
-  /// Photos of the phone (JPEG and DNG), newest first. Null when the user
+  /// Photos of the phone (JPEG, TIFF and RAW), newest first. Null when the user
   /// refused access to the photos.
   Future<List<MediaItem>?> listMedia() async {
     try {
@@ -605,7 +604,7 @@ class AppState extends ChangeNotifier {
       final bytes = await read();
       final ph = await decodePhotoJob(bytes, name, noise);
       final preview = await previewJob(ph);
-      final display = ph.isRaw
+      final display = _wide(ph)
           ? await displayJob(preview, ph.space, null, true)
           : preview;
       final shown = await _toUiImage(display);
@@ -905,6 +904,27 @@ class AppState extends ChangeNotifier {
     if (uri != null) _say('Profil enregistré.');
   }
 
+  /// The correction as a .cube table for photo and video editors.
+  Future<void> exportCube() async {
+    final p = usedProfile;
+    if (p == null) return;
+    if (p.sourceKind == 'raw') {
+      _say(
+        'Un profil RAW part des données du capteur, qu\'un autre logiciel '
+        'n\'affiche pas ainsi. Mesure la mire sur un JPEG pour un .cube.',
+      );
+      return;
+    }
+    final name = p.name ?? baseName(p.sourceName ?? 'profil');
+    final uri = await FilePicker.saveFile(
+      dialogTitle: 'Enregistrer la table .cube',
+      fileName: '${name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}.cube',
+      bytes: Uint8List.fromList(utf8.encode(profileToCube(p, name))),
+      mimeType: 'application/octet-stream',
+    );
+    if (uri != null) _say('Table .cube enregistrée (sRGB, 33 points).');
+  }
+
   void forgetProfile() {
     _set(() {
       activeProfile = null;
@@ -926,7 +946,7 @@ class AppState extends ChangeNotifier {
   }
 
   String suggestedName(RawOutput? format) {
-    final tiff = format == RawOutput.tiff16AdobeRgb;
+    final tiff = _isTiffOut(format, photo?.fromTiff ?? false);
     return '${baseName(photo?.name ?? 'photo')}_calibree.${tiff ? 'tif' : 'jpg'}';
   }
 
@@ -935,12 +955,15 @@ class AppState extends ChangeNotifier {
     final raw = ph.raw;
     return _run('Correction en pleine définition…', () async {
       if (raw != null) return correctRawJob(raw, p, fmt!, q);
-      return correctJpegJob(ph.bytes, p, q);
+      return correctInPlaceJob(ph.bytes, p, q);
     });
   }
 
-  static String _mimeOf(RawOutput? f) =>
-      f == RawOutput.tiff16AdobeRgb ? 'image/tiff' : 'image/jpeg';
+  /// JPEG and TIFF photos keep their format (no [format] for them).
+  static bool _isTiffOut(RawOutput? format, bool tiffPhoto) =>
+      format == RawOutput.tiff16AdobeRgb || format == null && tiffPhoto;
+
+  static String _mimeOf(bool tiff) => tiff ? 'image/tiff' : 'image/jpeg';
 
   /// Android: writes bytes to Images / Calibration couleur, and opens the
   /// share sheet on them if asked.
@@ -975,7 +998,12 @@ class AppState extends ChangeNotifier {
     final out = await _corrected(fmt);
     if (out == null) return;
     try {
-      await _toGallery(out, suggestedName(fmt), _mimeOf(fmt), share: true);
+      await _toGallery(
+        out,
+        suggestedName(fmt),
+        _mimeOf(_isTiffOut(fmt, ph.fromTiff)),
+        share: true,
+      );
       _keepChartProfile();
     } on PlatformException catch (e) {
       _say('Partage impossible : ${e.message}');
@@ -992,11 +1020,11 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ batch
 
-  static const photoTypes = ['jpg', 'jpeg', 'dng'];
+  static const photoTypes = ['jpg', 'jpeg', 'dng', 'cr2', 'tif', 'tiff'];
   static bool isPhotoName(String name) =>
       photoTypes.contains(name.toLowerCase().split('.').last);
   static bool _isRawName(String name) =>
-      !RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(name);
+      RegExp(r'\.(dng|cr2)$', caseSensitive: false).hasMatch(name);
 
   /// Adds photos to the batch, once each. Returns how many were added.
   int addToBatch(Iterable<(String path, String name)> photos) {
@@ -1088,7 +1116,7 @@ class AppState extends ChangeNotifier {
           () => b.fail(
             b.raw
                 ? 'RAW : le profil vient d\'un JPEG'
-                : 'JPEG : le profil vient d\'un RAW',
+                : '${b.kind} : le profil vient d\'un RAW',
           ),
         );
         failed++;
@@ -1104,10 +1132,11 @@ class AppState extends ChangeNotifier {
           quality,
         );
         final fmt = b.raw ? format : null;
-        final ext = fmt == RawOutput.tiff16AdobeRgb ? 'tif' : 'jpg';
+        final tiff = _isTiffOut(fmt, b.kind == 'TIFF');
+        final ext = tiff ? 'tif' : 'jpg';
         final name = '${baseName(b.name)}_calibree.$ext';
         if (Platform.isAndroid) {
-          await _toGallery(out, name, _mimeOf(fmt));
+          await _toGallery(out, name, _mimeOf(tiff));
         } else {
           await _writeBeside(b.path, name, out);
         }
@@ -1162,7 +1191,7 @@ class AppState extends ChangeNotifier {
       dialogTitle: 'Enregistrer la photo corrigée',
       fileName: suggestedName(fmt),
       bytes: out,
-      mimeType: _mimeOf(fmt),
+      mimeType: _mimeOf(_isTiffOut(fmt, ph.fromTiff)),
     );
     if (uri == null) return false;
     _keepChartProfile();
@@ -1198,6 +1227,11 @@ enum BatchState { waiting, running, done, failed }
 class BatchItem {
   final String path, name;
   final bool raw;
+  String get kind => raw
+      ? 'RAW'
+      : RegExp(r'\.tiff?$', caseSensitive: false).hasMatch(name)
+      ? 'TIFF'
+      : 'JPEG';
   BatchState state = BatchState.waiting;
   String? error;
   BatchItem(this.path, this.name, this.raw);
@@ -1235,8 +1269,8 @@ class MediaItem {
     return MediaItem(
       m['uri'] as String,
       name,
-      (m['mime'] as String? ?? '').contains('dng') ||
-          name.toLowerCase().endsWith('.dng'),
+      RegExp('dng|cr2').hasMatch(m['mime'] as String? ?? '') ||
+          RegExp(r'\.(dng|cr2)$', caseSensitive: false).hasMatch(name),
       DateTime.fromMillisecondsSinceEpoch(taken > 0 ? taken : modified * 1000),
     );
   }

@@ -197,7 +197,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       _BigButton(
                         icon: Icons.photo_library_outlined,
                         title: 'Ouvrir une photo',
-                        subtitle: 'JPEG ou RAW',
+                        subtitle: 'JPEG, TIFF ou RAW',
                         filled: !state.canCapture,
                         onPressed: state.idle
                             ? () => _go(context, () => _pick(context))
@@ -456,7 +456,7 @@ class PhotoScreen extends StatelessWidget {
                   style: theme.textTheme.titleMedium,
                 ),
                 Text(
-                  '${ph.isRaw ? 'RAW' : 'JPEG'} · ${ph.image.width} × ${ph.image.height}',
+                  '${ph.kind} · ${ph.image.width} × ${ph.image.height}',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -720,7 +720,7 @@ class PhotoScreen extends StatelessWidget {
                         ? NoiseScreen.open(context, state)
                         : state.say(
                             'Le bruit se réduit sur les photos RAW : '
-                            'l\'appareil l\'a déjà fait sur un JPEG.',
+                            'l\'appareil l\'a déjà fait sur une photo développée.',
                           )
                   : null,
             ),
@@ -860,7 +860,7 @@ class _SaveSheetState extends State<SaveSheet> {
               ),
             ] else
               Text(
-                'JPEG, qualité ${widget.state.quality}, dans l\'espace '
+                '${ph.fromTiff ? 'TIFF ${ph.deep == null ? 8 : 16} bits' : 'JPEG, qualité ${widget.state.quality}'}, dans l\'espace '
                 'couleur de l\'original (≈ ${widget.state.estimatedSizeMb(null).round()} Mo).',
               ),
             const SizedBox(height: 8),

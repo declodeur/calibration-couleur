@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'parts.dart';
 
-/// The phone's JPEG and DNG photos, most recent first. Returns true once a
+/// The phone's JPEG, TIFF and RAW photos, most recent first. Returns true once a
 /// photo is open, or with [multiple] the list of the photos ticked.
 class GalleryScreen extends StatefulWidget {
   final AppState state;
@@ -91,7 +91,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       Text(
                         items == null
                             ? 'L\'accès aux photos n\'est pas autorisé.'
-                            : 'Aucune photo JPEG ou DNG trouvée.',
+                            : 'Aucune photo trouvée.',
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 16),

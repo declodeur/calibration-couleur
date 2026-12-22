@@ -74,7 +74,12 @@ class TiffFile {
   final Endian endian;
   final List<TiffIfd> ifds; // main chain
 
-  TiffFile._(this.data, this.endian, this.ifds);
+  final TiffIfd Function(int offset) _ifdAt;
+
+  TiffFile._(this.data, this.endian, this.ifds, this._ifdAt);
+
+  /// Directory stored elsewhere in the file (a camera's own notes).
+  TiffIfd ifdAt(int offset) => _ifdAt(offset);
 
   factory TiffFile.parse(Uint8List data) {
     if (data.length < 8) throw const FormatException('Fichier TIFF invalide');
@@ -138,7 +143,7 @@ class TiffFile {
       final next = off + 2 + 12 * n;
       off = next + 4 <= data.length ? bd.getUint32(next, e) : 0;
     }
-    return TiffFile._(data, e, ifds);
+    return TiffFile._(data, e, ifds, (o) => readIfd(o, 3));
   }
 }
 

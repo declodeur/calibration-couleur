@@ -318,6 +318,9 @@ class ColorProfile {
   /// 'jpeg' or 'raw': a profile only suits photos of the same kind, as a
   /// phone's JPEG processing changes colours before the profile applies.
   final String sourceKind;
+
+  /// Camera model of the RAW file the profile was measured on.
+  final String? camera;
   final DateTime created;
 
   /// Trust in the measurement, and what lowers it ("reflet sur la case 7").
@@ -342,6 +345,7 @@ class ColorProfile {
     required this.report,
     this.sourceName,
     this.sourceKind = 'jpeg',
+    this.camera,
     this.storedSummary,
     this.mix = CorrectionMix.full,
     this.reliability,
@@ -363,6 +367,7 @@ class ColorProfile {
         report: report,
         sourceName: sourceName,
         sourceKind: sourceKind,
+        camera: camera,
         storedSummary: storedSummary,
         mix: mix ?? this.mix,
         reliability: reliability,
@@ -418,6 +423,7 @@ class ColorProfile {
     'created': created.toIso8601String(),
     if (sourceName != null) 'source': sourceName,
     'sourceKind': sourceKind,
+    if (camera != null) 'camera': camera,
     'name': ?name,
     'reliability': ?reliability?.name,
     if (warnings.isNotEmpty) 'warnings': warnings,
@@ -464,6 +470,7 @@ class ColorProfile {
       report: const [],
       sourceName: j['source'] as String?,
       sourceKind: j['sourceKind'] as String? ?? 'jpeg',
+      camera: j['camera'] as String?,
       storedSummary: j['summary'] as Map<String, dynamic>?,
       mix: j['mix'] == null
           ? CorrectionMix.full
@@ -681,6 +688,7 @@ ColorProfile fitProfile(
   ColorSpace space, {
   String? sourceName,
   String sourceKind = 'jpeg',
+  String? camera,
 }) {
   final patches = ChartSpec.patches;
   final raw = [for (final s in samples.rgb) space.encodedToLinear(s)];
@@ -821,6 +829,7 @@ ColorProfile fitProfile(
     report: report,
     sourceName: sourceName,
     sourceKind: sourceKind,
+    camera: camera,
     reliability: reliability,
     warnings: warnings,
   );

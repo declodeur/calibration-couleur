@@ -29,7 +29,7 @@ Future<img.Image> previewJob(Photo photo) =>
     Isolate.run(() => makePreview(photo));
 
 /// Preview pixels for the screen: corrected or not, converted to sRGB when
-/// [toSrgb] (RAW files are worked on in ProPhoto RGB).
+/// [toSrgb] (RAW and TIFF files often use a wide colour space).
 Future<img.Image> displayJob(
   img.Image src,
   ColorSpace space,
@@ -57,11 +57,12 @@ Future<ChartMeasurement> measureManualJob(
   List<math.Point<double>> corners,
 ) => Isolate.run(() => measureChartAt(photo, corners));
 
-Future<Uint8List> correctJpegJob(
+/// JPEG or TIFF, in its own format.
+Future<Uint8List> correctInPlaceJob(
   Uint8List bytes,
   ColorProfile profile,
   int quality,
-) => Isolate.run(() => correctJpeg(bytes, profile, quality: quality));
+) => Isolate.run(() => correctInPlace(bytes, profile, quality: quality));
 
 Future<Uint8List> correctRawJob(
   RawImage raw,
@@ -71,7 +72,7 @@ Future<Uint8List> correctRawJob(
 ) => Isolate.run(() => correctRaw(raw, profile, format, quality: quality));
 
 Future<RawSensor> readSensorJob(Uint8List bytes) =>
-    Isolate.run(() => readDng(bytes));
+    Isolate.run(() => readRaw(bytes));
 
 /// The same part of a RAW photo without and with noise reduction.
 Future<(img.Image, img.Image)> noisePartJob(
@@ -97,7 +98,9 @@ Future<Uint8List> correctFileJob(
   return Isolate.run(() async {
     final photo = await Photo.decode(bytes, noise: noise, workers: workers);
     final raw = photo.raw;
-    if (raw == null) return correctJpeg(bytes, profile, quality: quality);
+    final why = photo.mismatch(profile);
+    if (why != null) throw FormatException(why);
+    if (raw == null) return correctInPlace(bytes, profile, quality: quality);
     return correctRaw(raw, profile, format, quality: quality);
   });
 }

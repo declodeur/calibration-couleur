@@ -2,8 +2,10 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'color_space.dart';
+import 'cr2.dart';
 import 'denoise.dart';
 import 'linalg.dart';
+import 'lossless_jpeg.dart';
 import 'tiff.dart';
 
 /// A developed DNG: scene-linear ProPhoto RGB (D50), 16 bits per channel,
@@ -138,10 +140,12 @@ class RawSensor {
   }
 }
 
-/// Develops a RAW file to linear ProPhoto RGB.
-Future<RawImage> developDng(Uint8List bytes,
-        {NoiseSettings noise = NoiseSettings.auto, int workers = 1}) =>
-    developSensor(readDng(bytes), noise: noise, workers: workers);
+/// A RAW file this app reads: DNG or Canon CR2.
+bool isRawFile(Uint8List bytes) => isCr2(bytes) || isDng(bytes);
+
+/// Reads the sensor data of a RAW file.
+RawSensor readRaw(Uint8List bytes) =>
+    isCr2(bytes) ? readCr2(bytes) : readDng(bytes);
 
 /// Reads the sensor data of a Bayer DNG.
 RawSensor readDng(Uint8List bytes) {
@@ -169,14 +173,15 @@ RawSensor readDng(Uint8List bytes) {
   final w = raw[0x100]!.first, h = raw[0x101]!.first;
   final bps = raw[0x102]?.first ?? 16;
   final compression = raw[0x103]?.first ?? 1;
-  if (compression != 1) {
+  if (compression != 1 && compression != 7) {
     throw FormatException(
-        'DNG compressé (compression $compression) pas encore pris en charge');
+        'DNG compressé avec perte (compression $compression) non pris en '
+        'charge');
   }
   if ((raw[0x115]?.first ?? 1) != 1) {
     throw const FormatException('DNG à plusieurs plans non pris en charge');
   }
-  final cfa = _readUncompressed(tiff, raw, w, h, bps);
+  final cfa = _readPixels(tiff, raw, w, h, bps, compression == 7);
 
   // CFA pattern (2 x 2 Bayer only).
   final dims = raw[0x828D]?.ints ?? const [2, 2];
@@ -312,7 +317,8 @@ Future<RawImage> developSensor(RawSensor s,
 
 int _u16(double v) => v <= 0 ? 0 : (v >= 1 ? 65535 : (v * 65535 + 0.5).toInt());
 
-Uint16List _readUncompressed(TiffFile tiff, TiffIfd ifd, int w, int h, int bps) {
+Uint16List _readPixels(
+    TiffFile tiff, TiffIfd ifd, int w, int h, int bps, bool compressed) {
   final data = tiff.data;
   final out = Uint16List(w * h);
   final e = tiff.endian;
@@ -334,7 +340,20 @@ Uint16List _readUncompressed(TiffFile tiff, TiffIfd ifd, int w, int h, int bps) 
   }
   final bd = ByteData.sublistView(data);
   for (final (off, count, x0, y0, bw, bh) in blocks) {
-    if (bps == 16) {
+    if (compressed) {
+      // Two neighbours of a line often make one "pixel" of the JPEG, and a
+      // block can hold two lines in one: samples just follow each other.
+      final j = LosslessJpeg.decode(Uint8List.sublistView(
+          data, off, math.min(data.length, off + count)));
+      if (j.samples.length < bw * math.min(bh, h - y0)) {
+        throw const FormatException('DNG compressé incomplet');
+      }
+      for (var y = 0; y < bh && y0 + y < h; y++) {
+        final n = math.min(bw, w - x0);
+        final at = (y0 + y) * w + x0;
+        out.setRange(at, at + n, j.samples, y * bw);
+      }
+    } else if (bps == 16) {
       for (var y = 0; y < bh && y0 + y < h; y++) {
         final row = off + y * bw * 2;
         for (var x = 0; x < bw && x0 + x < w; x++) {
@@ -365,7 +384,6 @@ Uint16List _readUncompressed(TiffFile tiff, TiffIfd ifd, int w, int h, int bps) 
         }
       }
     }
-    if (count <= 0) continue;
   }
   return out;
 }
@@ -626,11 +644,25 @@ _CamToXyz _cameraToXyz(TiffIfd ifd, List<String> notes) {
     result = mulMat(mulMat(fm, mulMat(d, abccInv)), _diag(nNorm));
   } else {
     // Colour matrix only: invert it and adapt the camera white to D50.
-    final camToXyz = invert3(cmAt(g));
-    final whiteXyz = mulMatVec(camToXyz, nNorm);
-    result = mulMat(mulMat(_bradford(whiteXyz, d50), camToXyz), _diag(nNorm));
+    result = _fromColorMatrix(cmAt(g), nNorm);
   }
   return _CamToXyz(result, nNorm);
+}
+
+Mat3 _fromColorMatrix(Mat3 xyzToCam, Vec3 neutral) {
+  final camToXyz = invert3(xyzToCam);
+  final whiteXyz = mulMatVec(camToXyz, neutral);
+  return mulMat(
+      mulMat(_bradford(whiteXyz, d50), camToXyz), _diag(neutral));
+}
+
+/// Colours of a camera known by one daylight matrix (XYZ to camera RGB) and
+/// the camera RGB of white; daylight is assumed without [white].
+({Mat3 matrix, Vec3 neutral}) cameraColour(Mat3 xyzToCam, Vec3? white) {
+  final n = white ?? mulMatVec(xyzToCam, const [0.9505, 1.0, 1.089]);
+  final mx = n.reduce(math.max);
+  final neutral = [for (final v in n) v / mx];
+  return (matrix: _fromColorMatrix(xyzToCam, neutral), neutral: neutral);
 }
 
 Mat3 _bradford(Vec3 src, Vec3 dst) {

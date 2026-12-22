@@ -45,7 +45,7 @@ class _BatchScreenState extends State<BatchScreen> {
           Theme.of(context).colorScheme.primary,
         ),
         BatchState.failed => (b.error ?? 'Échec', const Color(0xFFFFC46B)),
-        BatchState.waiting => ('${b.raw ? 'RAW' : 'JPEG'} · en attente', null),
+        BatchState.waiting => ('${b.kind} · en attente', null),
       };
 
   @override
